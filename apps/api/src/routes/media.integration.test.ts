@@ -294,7 +294,7 @@ test.skipIf(!process.env.TEST_DATABASE_URL)('media reservations, review saves, c
       mock.module('./src/services/discogs.ts', () => ({
         ...discogs,
         getStoredSearchResults: async () => new Map(),
-        findHomepageMasters: async (artist, name) => {
+        findHomepageAlbums: async (artist, name) => {
           if (name === 'Old issue') { oldLookup.release(); await resumeOld.promise }
           return name === 'Missing' ? [] : [{ id: name, name, artists: [artist] }]
         },

@@ -90,7 +90,7 @@ export const isRecentReleaseDate = (date: unknown, now = Date.now()): date is st
 }
 
 type AppleShelf = {
-  header?: { item?: { titleLink?: { title?: string } } }
+  header?: { item?: { titleLink?: { title?: string; url?: string } } }
   items?: { contentDescriptor?: { kind?: string; identifiers?: { storeAdamID?: string } } }[]
 }
 
@@ -102,29 +102,55 @@ type AppleAlbum = {
   releaseDate: string
 }
 
-export const fetchRecentAppleAlbums = async (now = Date.now()) => {
-  const page = await fetch('https://music.apple.com/us/new', { signal: AbortSignal.timeout(10000) })
+const readAppleShelves = async (url: string) => {
+  const page = await fetch(url, { signal: AbortSignal.timeout(10000) })
   if (!page.ok) throw new Error(`Apple Music new releases request failed: ${page.status}`)
   const serialized = readAppleServerData(await page.text())
   if (!serialized) throw new Error('Apple Music new releases page has no server data')
   const { data } = JSON.parse(serialized) as { data?: { data?: { sections?: AppleShelf[] } }[] }
+  return data?.[0]?.data?.sections ?? []
+}
+
+const lookupAppleDates = async (ids: string[]) => {
+  const response = await fetch(`https://itunes.apple.com/lookup?country=us&id=${ids.join(',')}`, {
+    signal: AbortSignal.timeout(10000),
+  })
+  if (!response.ok) throw new Error(`Apple album lookup failed: ${response.status}`)
+  const { results } = await response.json() as { results: AppleAlbum[] }
+  return results
+}
+
+export const fetchRecentAppleAlbums = async (now = Date.now(), expand = false) => {
+  const sections = await readAppleShelves('https://music.apple.com/us/new')
   const ids = new Set<string>()
-  for (const section of data?.[0]?.data?.sections ?? []) {
-    const title = section.header?.item?.titleLink?.title
-    if (title !== 'New This Week' && title !== 'Recent Releases') continue
+  const rooms = new Set<string>()
+  const addAlbums = (section: AppleShelf) => {
     for (const { contentDescriptor } of section.items ?? []) {
       const id = contentDescriptor?.identifiers?.storeAdamID
       if (contentDescriptor?.kind === 'album' && id && /^\d+$/.test(id)) ids.add(id)
     }
   }
+  for (const section of sections) {
+    const link = section.header?.item?.titleLink
+    if (link?.title !== 'New This Week' && link?.title !== 'Recent Releases') continue
+    addAlbums(section)
+    if (link.url && /^https:\/\/music\.apple\.com\/us\/room\/\d+$/.test(link.url)) rooms.add(link.url)
+  }
+  // The landing page previews only 20 albums per shelf. Follow only the two release rooms.
+  if (expand) {
+    for (const url of [...rooms].slice(0, 2)) {
+      try {
+        for (const section of await readAppleShelves(url)) addAlbums(section)
+      } catch (error) {
+        console.warn('[homepage] Apple release room unavailable', error instanceof Error ? error.message : String(error))
+      }
+    }
+  }
   if (!ids.size) throw new Error('Apple Music returned no new release shelves')
 
-  // The shelves provide album identities but no dates. Verify all dates in one catalog request.
-  const response = await fetch(`https://itunes.apple.com/lookup?country=us&id=${[...ids].slice(0, 100).join(',')}`, {
-    signal: AbortSignal.timeout(10000),
-  })
-  if (!response.ok) throw new Error(`Apple album lookup failed: ${response.status}`)
-  const { results } = await response.json() as { results: AppleAlbum[] }
+  const allIds = [...ids].slice(0, 200)
+  const results = await lookupAppleDates(allIds.slice(0, 100))
+  if (allIds.length > 100) results.push(...await lookupAppleDates(allIds.slice(100)))
   const recent = []
   for (const item of results) {
     if (item.collectionType !== 'Album' || !ids.has(String(item.collectionId))) continue

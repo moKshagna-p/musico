@@ -125,3 +125,36 @@ test('reads both release shelves from a saved Apple Music page and skips Coming 
     globalThis.fetch = original
   }
 })
+
+test('full shelves include albums beyond the previews in bounded date lookups', async () => {
+  const original = globalThis.fetch
+  const saved = await Bun.file(new URL('./fixtures/apple-music-new.html', import.meta.url)).text()
+  const rooms = []
+  const batches = []
+  globalThis.fetch = async input => {
+    const url = new URL(String(input))
+    if (url.pathname === '/us/new') return new Response(saved)
+    if (url.pathname.startsWith('/us/room/')) {
+      rooms.push(url.pathname)
+      const items = Array.from({ length: 55 }, (_, index) => ({
+        contentDescriptor: { kind: 'album', identifiers: { storeAdamID: String(rooms.length * 100 + index) } },
+      }))
+      const page = { data: [{ data: { sections: [{ items }] } }] }
+      return new Response(`<script id="serialized-server-data">${JSON.stringify(page)}</script>`)
+    }
+    const ids = url.searchParams.get('id').split(',')
+    batches.push(ids.length)
+    return Response.json({ results: ids.map(id => ({
+      collectionType: 'Album', collectionId: Number(id), artistName: 'Artist',
+      collectionName: 'Album ' + id, releaseDate: '2026-12-11T08:00:00Z',
+    })) })
+  }
+  try {
+    const albums = await fetchRecentAppleAlbums(Date.parse('2026-12-13'), true)
+    expect(rooms).toEqual(['/us/room/6845890069', '/us/room/6845890045'])
+    expect(batches).toEqual([100, 12])
+    expect(albums).toHaveLength(112)
+  } finally {
+    globalThis.fetch = original
+  }
+})

@@ -138,7 +138,7 @@ const runRefreshScenario = async (scenario: string) => {
         { artist: 'Artist', name: 'Yesterday', releaseDate: '2026-12-01' },
       ]
       const names = scenario === 'dated' ? ['Older', 'Newest', 'Wrong year', 'Newest']
-        : scenario === 'many' ? Array.from({ length: 40 }, (_, i) => 'Title ' + i) : ['Brand New']
+        : ['many', 'fill'].includes(scenario) ? Array.from({ length: 40 }, (_, i) => 'Title ' + i) : ['Brand New']
       return names.map(name => ({ artist: 'Recent Artist', name, releaseDate: name === 'Newest' ? '2026-12-12' : '2026-12-04' }))
     } }))
     mock.module('./src/services/discogs.ts', () => ({
@@ -147,9 +147,10 @@ const runRefreshScenario = async (scenario: string) => {
         return new Map(queries.map((query) => [query, ['empty', 'billboard-unmatched', 'stored'].includes(scenario)
           ? [] : [{ ...candidates[0], releaseYear: new Date().getFullYear() }]]))
       },
-      findHomepageMasters: async (artist, title) => {
+      findHomepageAlbums: async (artist, title) => {
         if (artist === 'Recent Artist') {
           recentLookups++
+          if (scenario === 'fill' && recentLookups <= 10) return []
           if (scenario === 'catalog-down') throw new Error('offline')
           return [{ ...candidates[0], id: 'm:' + title, artists: [artist], name: title,
             popularity: title === 'Older' ? 10000 : 1, releaseYear: title === 'Wrong year' ? 2000 : 2026 }]
@@ -163,9 +164,13 @@ const runRefreshScenario = async (scenario: string) => {
       searchReleases: async () => { searchCalls++; return { data: [] } },
       getReleaseDetails: async () => { detailCalls++; return null },
     }))
-    const { refreshStoredHomeAlbums } = await import('./src/services/trending.ts')
+    const { refreshStoredHomeAlbums, refreshStoredTrendingAlbums } = await import('./src/services/trending.ts')
     let result, error
-    try { result = await refreshStoredHomeAlbums({ happeningLimit: 24, recentLimit: 24 }) }
+    try {
+      result = scenario === 'fill'
+        ? await refreshStoredTrendingAlbums('recent-popular', 24, { fill: true, prewarm: false })
+        : await refreshStoredHomeAlbums({ happeningLimit: 24, recentLimit: 24 })
+    }
     catch (failure) { error = failure.message }
     console.log(JSON.stringify({ result, error, queries, lookups, recentLookups, searchCalls, detailCalls }))
   `
@@ -288,4 +293,12 @@ test('requires both artist and title, avoids singles, and keeps the first rank o
     2,
   )
   expect(ranked.map((album) => [album.id, album.chartRank])).toEqual([['m:4', 4], ['m:5', 7]])
+})
+
+test('standalone refresh searches beyond early misses and stops at 24 verified albums', async () => {
+  const { result, recentLookups, detailCalls } = await runRefreshScenario('fill')
+  expect(result.data).toHaveLength(24)
+  expect(new Set(result.data.map(album => album.id)).size).toBe(24)
+  expect(recentLookups).toBe(34)
+  expect(detailCalls).toBe(0)
 })
