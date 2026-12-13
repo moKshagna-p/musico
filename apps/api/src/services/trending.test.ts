@@ -19,6 +19,16 @@ test('keeps only current Billboard matches when the chart is shorter than the re
   expect(result.map((release) => release.id)).toEqual(['m:1'])
 })
 
+test('Billboard can list an exact EP match without an EP suffix', async () => {
+  const result = await matchBillboardAlbums(
+    [{ rank: 7, artist: 'Artist', name: 'Short Record' }],
+    async () => ({ data: [
+      { id: 'm:ep', name: 'Short Record', artists: ['Artist'], albumType: 'Vinyl, EP', popularity: 1, reviewCount: 0 },
+    ] }),
+  )
+  expect(result.map(album => [album.id, album.chartRank])).toEqual([['m:ep', 7]])
+})
+
 test('reads the latest snapshot in a single SQL statement scoped to its section', async () => {
   const script = `
     import { mock } from 'bun:test'
@@ -50,6 +60,10 @@ test('reads the latest snapshot in a single SQL statement scoped to its section'
   expect(queries[0].params).toEqual(['recent-popular', 'recent-popular', 12])
 })
 
+const insertedModes = (queries: { sql: string; params: string[] }[]) =>
+  queries.filter(query => query.sql.startsWith('insert')).map(({ sql, params }) =>
+    sql.includes('jsonb_populate_recordset') ? JSON.parse(params[0])[0].mode : params[0])
+
 const runRefreshScenario = async (scenario: string) => {
   const script = `
     import { mock } from 'bun:test'
@@ -64,12 +78,21 @@ const runRefreshScenario = async (scenario: string) => {
           ['featured', 'm:stays', 1, 'Returning', ['Artist']],
         ] }
       }
-      if (scenario === 'featured-db-failure' && sql.startsWith('insert') && params[0] === 'featured') {
-        throw new Error('featured write failed')
+      if (sql.startsWith('select clock_timestamp()')) {
+        // pg-proxy unwraps raw results, while Neon returns a result object.
+        return { rows: { rows: [{ started_at: '2026-12-04 12:00:00.123456+00' }] } }
+      }
+      if (sql.startsWith('insert') && sql.includes('jsonb_populate_recordset')) {
+        if (scenario === 'featured-db-failure') throw new Error('featured write failed')
+        return { rows: JSON.parse(params[0]).map(row => [row.albumId]) }
       }
       return { rows: [] }
     })
-    db.batch = async (statements) => { for (const statement of statements) await statement }
+    db.batch = async (statements) => {
+      const results = []
+      for (const statement of statements) results.push(await statement)
+      return results
+    }
     const candidates = [
       { id: 'r:1', name: 'First', artists: ['Artist'], popularity: 1, reviewCount: 0 },
       { id: 'r:2', name: 'Popular', artists: ['Artist'], popularity: 100, reviewCount: 0 },
@@ -138,21 +161,23 @@ for (const scenario of ['billboard-blocked', 'billboard-unmatched']) {
     const { error, queries, fallbackCalls } = await runRefreshScenario(scenario)
     expect(error).toContain('featured:')
     expect(fallbackCalls).toBe(1)
-    expect(queries.filter((q) => q.sql.startsWith('insert')).map((q) => q.params[0])).toEqual(['recent-popular'])
+    expect(insertedModes(queries)).toEqual(['recent-popular'])
   })
 }
 
 test('stores the original chart position on a cache hit without another lookup', async () => {
   const { result, queries, lookups } = await runRefreshScenario('billboard-success')
   expect(result.mostHappening.data[0].chartRank).toBe(3)
-  expect(queries.find((q) => q.sql.startsWith('insert')).params.slice(0, 3)).toEqual(['featured', 'r:1', 2])
+  const [row] = JSON.parse(queries.find((q) => q.sql.startsWith('insert')).params[0])
+  expect(row).toMatchObject({ mode: 'featured', albumId: 'r:1', rank: 2, lastSeenAt: '2026-12-04 12:00:00.123456+00' })
   expect(lookups).toEqual([])
 })
 
 test('a new chart adds debuts, re-ranks returning albums and drops absent titles', async () => {
   const { result, lookups, queries } = await runRefreshScenario('rollover')
   const deletes = queries.filter((q) => q.sql.startsWith('delete'))
-  expect(deletes.map((q) => q.params)).toEqual([['featured', 'm:new', 'm:stays']])
+  expect(deletes).toHaveLength(1)
+  expect(deletes[0].params[0]).toBe('featured')
   expect(lookups).toEqual([['Artist', 'New'], ['Artist', 'Unresolved']])
   expect(result.mostHappening.data.map((album) => [album.id, album.chartRank]))
     .toEqual([['m:new', 1], ['m:stays', 3]])
@@ -188,7 +213,7 @@ test('preserves existing snapshots when providers return no albums and reports b
 test('attempts the recent section even when the featured database write fails', async () => {
   const { error, queries } = await runRefreshScenario('featured-db-failure')
   expect(error).toContain('featured:')
-  expect(queries.filter((query) => query.sql.startsWith('insert')).map((query) => query.params[0]))
+  expect(insertedModes(queries))
     .toEqual(['featured', 'recent-popular'])
 })
 
@@ -205,7 +230,7 @@ test('uses live matching and recent candidates when the optional search cache re
   const { result, error, queries, fallbackCalls, searchCalls } = await runRefreshScenario('cache-read-failure')
   expect(error).toBeUndefined()
   expect(result.recentReleases.data.map((release) => release.id)).toEqual(['r:1', 'r:2'])
-  expect(queries.filter((query) => query.sql.startsWith('insert')).map((query) => query.params[0])).toEqual(['featured', 'recent-popular'])
+  expect(insertedModes(queries)).toEqual(['featured', 'recent-popular'])
   expect(fallbackCalls).toBe(1)
   expect(searchCalls).toBe(0)
 })

@@ -1,4 +1,4 @@
-import { and, asc, eq, notInArray, sql } from 'drizzle-orm'
+import { and, asc, eq, getTableColumns, sql } from 'drizzle-orm'
 
 import type { ReleaseSummary } from '../core/types'
 
@@ -75,7 +75,7 @@ const normalizeRelease = (release: ReleaseSummary): ReleaseSummary => ({
   reviewCount: Number.isFinite(Number(release.reviewCount)) ? Math.max(0, Math.round(Number(release.reviewCount))) : 0,
 })
 
-type AlbumTarget = { name: string; artist: string; releaseDate?: string }
+type AlbumTarget = { name: string; artist: string; releaseDate?: string; rank?: number }
 
 // Billboard credits multi-artist soundtracks to "Soundtrack", Discogs to "Various".
 const catalogArtist = (artist: string) => /^(soundtrack|various artists)$/i.test(artist) ? 'Various' : artist
@@ -91,7 +91,7 @@ const pickBestDiscogsMatch = (results: ReleaseSummary[], target: AlbumTarget) =>
     if (target.releaseDate && Number(release.releaseYear) !== Number(target.releaseDate.slice(0, 4))) return false
     const format = String(release.albumType ?? '')
     if (/\b(single|sampler|promo|unofficial|test pressing|advance)\b/i.test(format)) return false
-    return !/\bEP\b/i.test(format) || /\(EP\)$/i.test(target.name)
+    return target.rank !== undefined || !/\bEP\b/i.test(format) || /\(EP\)$/i.test(target.name)
   }).sort((a, b) => b.popularity - a.popularity)[0] ?? null
 }
 
@@ -268,42 +268,60 @@ const getSourceSnapshotByMode = async (mode: StoredMode, limit: number, source?:
   return getMostHappeningAlbums(limit)
 }
 
-const upsertStoredSnapshot = async (mode: StoredMode, snapshot: ReleaseSummary[]) => {
-  const refreshedAt = new Date()
+// Filter the entire input under the lock, including new albums that would bypass ON CONFLICT.
+const featuredRowsIfCurrent = (rows: (typeof storedTrendingAlbum.$inferInsert)[], startedAt: string) => {
+  const columns = Object.values(getTableColumns(storedTrendingAlbum)).map(column => sql.identifier(column.name))
+  // Keep PostgreSQL's microseconds even when two Workers start in the same millisecond.
+  const payload = JSON.stringify(rows.map(row => ({ ...row, lastSeenAt: startedAt })))
+  return sql`
+    select ${sql.join(columns, sql`, `)}
+    from jsonb_populate_recordset(null::${storedTrendingAlbum}, ${payload}::text::jsonb)
+    where not exists (
+      select 1 from ${storedTrendingAlbum}
+      where ${storedTrendingAlbum.mode} = 'featured' and ${storedTrendingAlbum.lastSeenAt} >= ${startedAt}::timestamptz
+    )
+  `
+}
+
+const upsertStoredSnapshot = async (mode: StoredMode, snapshot: ReleaseSummary[], startedAt?: string) => {
+  if (mode === 'featured' && !startedAt) throw new Error('Missing chart refresh start time')
+  const refreshedAt = startedAt ? new Date(startedAt) : new Date()
 
   if (!snapshot.length) {
     throw new Error(`Homepage refresh returned no albums for ${mode}; preserving the stored snapshot.`)
   }
 
-  const save = db
-    .insert(storedTrendingAlbum)
-    .values(
-      snapshot.map((release, index) => {
-        const normalized = normalizeRelease(release)
-        return {
-          mode,
-          albumId: normalized.id,
-          rank: mode === 'featured' && release.chartRank ? release.chartRank - 1 : index,
-          name: normalized.name,
-          artists: normalized.artists,
-          releaseDate: normalized.releaseDate,
-          releaseYear: normalized.releaseYear,
-          cover: normalized.cover,
-          totalTracks: normalized.totalTracks,
-          albumType: normalized.albumType,
-          label: normalized.label,
-          popularity: normalized.popularity,
-          externalUrls: normalized.external_urls,
-          genres: normalized.genres,
-          communityRating: normalized.communityRating,
-          reviewCount: normalized.reviewCount,
-          firstSeenAt: refreshedAt,
-          lastSeenAt: refreshedAt,
-          createdAt: refreshedAt,
-          updatedAt: refreshedAt,
-        }
-      }),
-    )
+  const rows = snapshot.map((release, index) => {
+    const normalized = normalizeRelease(release)
+    return {
+      mode,
+      albumId: normalized.id,
+      rank: mode === 'featured' && release.chartRank ? release.chartRank - 1 : index,
+      name: normalized.name,
+      artists: normalized.artists,
+      releaseDate: normalized.releaseDate,
+      releaseYear: normalized.releaseYear,
+      cover: normalized.cover,
+      totalTracks: normalized.totalTracks,
+      albumType: normalized.albumType,
+      label: normalized.label,
+      popularity: normalized.popularity,
+      externalUrls: normalized.external_urls,
+      genres: normalized.genres,
+      communityRating: normalized.communityRating,
+      reviewCount: normalized.reviewCount,
+      firstSeenAt: refreshedAt,
+      lastSeenAt: refreshedAt,
+      createdAt: refreshedAt,
+      updatedAt: refreshedAt,
+    }
+  })
+
+  const insert = db.insert(storedTrendingAlbum)
+  const pending = startedAt
+    ? insert.select(featuredRowsIfCurrent(rows, startedAt))
+    : insert.values(rows)
+  const save = pending
     .onConflictDoUpdate({
       target: [storedTrendingAlbum.mode, storedTrendingAlbum.albumId],
       set: {
@@ -321,21 +339,28 @@ const upsertStoredSnapshot = async (mode: StoredMode, snapshot: ReleaseSummary[]
         genres: sql.raw(`excluded."${storedTrendingAlbum.genres.name}"`),
         communityRating: sql.raw(`excluded."${storedTrendingAlbum.communityRating.name}"`),
         reviewCount: sql.raw(`excluded."${storedTrendingAlbum.reviewCount.name}"`),
-        lastSeenAt: refreshedAt,
+        lastSeenAt: sql`excluded."lastSeenAt"`,
         updatedAt: refreshedAt,
       },
     })
 
-  if (mode === 'featured') {
+  if (startedAt) {
     // Serialize scheduled and manual refreshes across Workers. Neon runs the batch in one transaction.
-    await db.batch([
+    const [, saved] = await db.batch([
       db.execute(sql`select pg_advisory_xact_lock(750014)`),
-      save,
+      save.returning({ id: storedTrendingAlbum.albumId }),
+      // Only the winning generation may prune older rows.
       db.delete(storedTrendingAlbum).where(and(
         eq(storedTrendingAlbum.mode, mode),
-        notInArray(storedTrendingAlbum.albumId, snapshot.map((release) => release.id.trim())),
+        sql`${storedTrendingAlbum.lastSeenAt} < ${startedAt}::timestamptz`,
+        sql`(select max("lastSeenAt") from ${storedTrendingAlbum} where mode = ${mode}) = ${startedAt}::timestamptz`,
       )),
     ])
+    if (!saved.length) {
+      const { data, refreshedAt } = await loadStoredSnapshot(mode, MAX_LIMIT)
+      if (!refreshedAt) throw new Error('Superseding chart is unavailable')
+      return { data, refreshedAt, insertedOrUpdated: 0 }
+    }
   } else {
     await save
   }
@@ -357,7 +382,10 @@ const mergeStoredSnapshot = async (mode: StoredMode, incoming: ReleaseSummary[],
   return upsertStoredSnapshot(mode, merged)
 }
 
-export const loadStoredFeaturedSection = async (mode: StoredMode, limit: number) => {
+export const loadStoredFeaturedSection = async (mode: StoredMode, limit: number) =>
+  (await loadStoredSnapshot(mode, limit)).data
+
+const loadStoredSnapshot = async (mode: StoredMode, limit: number) => {
   try {
     const safeLimit = clampLimit(limit)
     const latestSnapshot = db
@@ -374,7 +402,7 @@ export const loadStoredFeaturedSection = async (mode: StoredMode, limit: number)
       .orderBy(asc(storedTrendingAlbum.rank))
       .limit(safeLimit)
 
-    return rows.map(
+    const data = rows.map(
       (row): ReleaseSummary => ({
         id: row.albumId,
         ...(mode === 'featured' ? { chartRank: row.rank + 1 } : {}),
@@ -393,9 +421,10 @@ export const loadStoredFeaturedSection = async (mode: StoredMode, limit: number)
         reviewCount: row.reviewCount,
       }),
     )
+    return { data, refreshedAt: rows[0]?.lastSeenAt }
   } catch (error) {
     if (isStoredTrendingTableMissingError(error)) {
-      return []
+      return { data: [], refreshedAt: undefined }
     }
     throw error
   }
@@ -407,12 +436,16 @@ export const refreshStoredTrendingAlbums = async (mode: StoredMode = DEFAULT_MOD
 
   const targetLimit = getSnapshotTargetLimit(limit, mode)
   const refreshPromise = (async () => {
+    // Use one clock across Workers and capture the generation before any provider calls.
+    const startedAt = mode === 'featured'
+      ? (await db.execute<{ started_at: string }>(sql`select clock_timestamp()::text as started_at`)).rows[0].started_at
+      : undefined
     const snapshot = await getSourceSnapshotByMode(mode, targetLimit, source)
     const shouldMerge = mode !== 'featured' && env.HOMEPAGE_REFRESH_MINIMAL
     const result = shouldMerge
       ? await mergeStoredSnapshot(mode, snapshot)
-      : await upsertStoredSnapshot(mode, snapshot)
-    if (!shouldMerge && !source) {
+      : await upsertStoredSnapshot(mode, snapshot, startedAt)
+    if (result.insertedOrUpdated && !shouldMerge && !source) {
       void prewarmReleaseDetails(result.data).catch(() => {
         // Ignore detail prewarm failures so snapshot refresh still succeeds.
       })

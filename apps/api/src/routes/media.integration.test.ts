@@ -283,6 +283,8 @@ test.skipIf(!process.env.TEST_DATABASE_URL)('media reservations, review saves, c
       assert.equal((await save('text', [])).status, 200)
       // Replay consecutive Billboard issues through the same Neon transaction adapter as production.
       let titles = ['Leader', 'Dropped', 'Returning']
+      const oldLookup = gate()
+      const resumeOld = gate()
       const charts = await import('./src/services/charts.ts')
       const discogs = await import('./src/services/discogs.ts')
       mock.module('./src/services/charts.ts', () => ({
@@ -292,7 +294,10 @@ test.skipIf(!process.env.TEST_DATABASE_URL)('media reservations, review saves, c
       mock.module('./src/services/discogs.ts', () => ({
         ...discogs,
         getStoredSearchResults: async () => new Map(),
-        findHomepageMasters: async (artist, name) => name === 'Missing' ? [] : [{ id: name, name, artists: [artist] }],
+        findHomepageMasters: async (artist, name) => {
+          if (name === 'Old issue') { oldLookup.release(); await resumeOld.promise }
+          return name === 'Missing' ? [] : [{ id: name, name, artists: [artist] }]
+        },
         getReleaseDetails: async () => null,
       }))
       const { refreshStoredTrendingAlbums, loadStoredFeaturedSection } = await import('./src/services/trending.ts')
@@ -320,6 +325,22 @@ test.skipIf(!process.env.TEST_DATABASE_URL)('media reservations, review saves, c
       titles = []
       await assert.rejects(refresh, /preserving the stored snapshot/)
       assert.deepEqual(await stored(), expected)
+
+      // Separate Worker instances share PostgreSQL but not the in-flight refresh map.
+      const otherWorker = await import('./src/services/trending.ts?other-worker')
+      titles = ['Old issue', 'Leader']
+      const older = refresh()
+      await oldLookup.promise
+      titles = ['Leader', 'New issue']
+      const winningRefresh = await otherWorker.refreshStoredTrendingAlbums('featured')
+      const newer = await stored()
+      assert.deepEqual(newer, [['featured', 'Leader', 0], ['featured', 'New issue', 1], ['recent-popular', 'Dropped', 0]])
+      resumeOld.release()
+      const superseded = await older
+      assert.deepEqual(await stored(), newer)
+      assert.equal(superseded.insertedOrUpdated, 0)
+      assert.equal(superseded.refreshedAt.getTime(), winningRefresh.refreshedAt.getTime())
+      assert.deepEqual(superseded.data.map(album => album.id), ['Leader', 'New issue'])
 
       console.log('media concurrency checks passed')
     } finally {
