@@ -1,11 +1,13 @@
-import { and, asc, eq, sql } from 'drizzle-orm'
+import { and, asc, eq, notInArray, sql } from 'drizzle-orm'
 
 import type { ReleaseSummary } from '../core/types'
 
-import { fetchBillboard200Albums } from './charts'
+import { normalizeName } from './artistImages'
+import { fetchBillboard200Albums, fetchRecentAppleAlbums, type ChartAlbum } from './charts'
 import { db } from '../core/db'
 import {
   fetchRecentReleaseCandidatesFromDiscogs,
+  findHomepageMasters,
   getReleaseDetails,
   getStoredSearchResults,
   searchReleases,
@@ -30,29 +32,9 @@ export const isStoredTrendingTableMissingError = (error: unknown) => {
   return code === '42P01' || message.includes('relation "stored_trending_album" does not exist')
 }
 
-export const loadStoredFeaturedSection = async (mode: 'featured' | 'recent-popular', limit: number) => {
-  try {
-    return await getStoredTrendingAlbums(limit, mode)
-  } catch (error) {
-    if (!isStoredTrendingTableMissingError(error)) throw error
-
-    console.warn('[featured] stored_trending_album missing', { mode, limit })
-    return []
-  }
-}
-
 const clampLimit = (value: number, fallback = 24) => {
   const safe = Number.isFinite(value) ? value : fallback
   return Math.min(Math.max(Math.round(safe), 1), MAX_LIMIT)
-}
-
-const toDateOrNull = (value: unknown) => {
-  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value
-  if (typeof value === 'string' || typeof value === 'number') {
-    const parsed = new Date(value)
-    return Number.isNaN(parsed.getTime()) ? null : parsed
-  }
-  return null
 }
 
 const getSnapshotTargetLimit = (requestedLimit: number, mode: StoredMode) =>
@@ -93,45 +75,29 @@ const normalizeRelease = (release: ReleaseSummary): ReleaseSummary => ({
   reviewCount: Number.isFinite(Number(release.reviewCount)) ? Math.max(0, Math.round(Number(release.reviewCount))) : 0,
 })
 
-const normalizeMatchValue = (value = '') =>
-  value
-    .toLowerCase()
-    .replace(/[^\w\s]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
+type AlbumTarget = { name: string; artist: string; releaseDate?: string }
 
-const pickBestDiscogsMatch = (
-  results: ReleaseSummary[],
-  target: {
-    name: string
-    artist: string
-  },
-) => {
-  const targetName = normalizeMatchValue(target.name)
-  const targetArtist = normalizeMatchValue(target.artist)
+// Billboard credits multi-artist soundtracks to "Soundtrack", Discogs to "Various".
+const catalogArtist = (artist: string) => /^(soundtrack|various artists)$/i.test(artist) ? 'Various' : artist
+const catalogTitle = (name: string) => name.replace(/\s+\((?:soundtrack|ep)\)$/i, '')
 
-  const scored = results
-    .map((release) => {
-      const releaseName = normalizeMatchValue(release.name)
-      const primaryArtist = normalizeMatchValue(release.artists?.[0] ?? '')
-      let score = 0
+const pickBestDiscogsMatch = (results: ReleaseSummary[], target: AlbumTarget) => {
+  const title = normalizeName(catalogTitle(target.name))
+  const artist = normalizeName(catalogArtist(target.artist))
+  if (!title || !artist) return null
+  return results.filter((release) => {
+    if (!release.id || normalizeName(catalogTitle(release.name)) !== title ||
+        normalizeName(catalogArtist(release.artists[0] ?? '')) !== artist) return false
+    if (target.releaseDate && Number(release.releaseYear) !== Number(target.releaseDate.slice(0, 4))) return false
+    const format = String(release.albumType ?? '')
+    if (/\b(single|sampler|promo|unofficial|test pressing|advance)\b/i.test(format)) return false
+    return !/\bEP\b/i.test(format) || /\(EP\)$/i.test(target.name)
+  }).sort((a, b) => b.popularity - a.popularity)[0] ?? null
+}
 
-      if (releaseName === targetName) score += 100
-      else if (releaseName.includes(targetName) || targetName.includes(releaseName)) score += 60
-
-      if (primaryArtist === targetArtist) score += 80
-      else if (primaryArtist.includes(targetArtist) || targetArtist.includes(primaryArtist)) score += 40
-
-      score += Math.min(Number(release.popularity ?? 0) / 100, 20)
-      score += Math.min(Number(release.reviewCount ?? 0) / 20, 10)
-
-      return { release, score }
-    })
-    .sort((a, b) => b.score - a.score)
-
-  const best = scored[0]
-  if (!best || best.score < 80) return null
-  return best.release
+const lookupAlbum = async (target: AlbumTarget) => {
+  const results = await findHomepageMasters(catalogArtist(target.artist), catalogTitle(target.name))
+  return pickBestDiscogsMatch(results, target)
 }
 
 const parseReleaseTimestamp = (release: ReleaseSummary) => {
@@ -148,47 +114,63 @@ const parseReleaseTimestamp = (release: ReleaseSummary) => {
 
 type SnapshotSource = { candidates: () => Promise<ReleaseSummary[]> }
 
+// Reserve room for Recent Releases, database reads/writes, cleanup and disc art on the 50-request Worker.
+const CHART_LOOKUPS = 14
+const RECENT_LOOKUPS = 4
+
 type SearchLookup = (query: string) => Promise<{ data: ReleaseSummary[] }>
 
 export const matchBillboardAlbums = async (
-  chartAlbums: Array<{ rank: number; name: string; artist: string }>,
+  chartAlbums: ChartAlbum[],
   search: SearchLookup,
   limit = 12,
+  lookup?: typeof lookupAlbum,
 ) => {
-  const matches: ReleaseSummary[] = []
-
-  for (const chartAlbum of chartAlbums) {
-    if (matches.length >= limit) break
-
-    const query = `${chartAlbum.artist} ${chartAlbum.name}`.trim()
+  const matches = new Map<string, ReleaseSummary>()
+  let remaining = CHART_LOOKUPS
+  for (const album of chartAlbums) {
+    if (matches.size >= limit) break
     try {
-      const result = await search(query)
-      const bestMatch = pickBestDiscogsMatch(result.data, chartAlbum)
-      if (bestMatch) matches.push(bestMatch)
-    } catch {
-      // Ignore individual chart lookup failures so the rest of the snapshot can still refresh.
+      const result = await search(`${album.artist} ${album.name}`.trim())
+      let match = pickBestDiscogsMatch(result.data, album)
+      if (!match && lookup && remaining > 0) {
+        remaining--
+        match = await lookup(album)
+      }
+      if (match && !matches.has(match.id)) matches.set(match.id, { ...match, chartRank: album.rank })
+    } catch (error) {
+      console.warn('[homepage] chart lookup failed', album.rank, error instanceof Error ? error.message : String(error))
     }
   }
-
-  return Array.from(new Map(matches.map((release) => [release.id, release])).values()).slice(0, limit)
+  return [...matches.values()]
 }
 
-const getMostHappeningAlbums = async (limit = 12, source?: SnapshotSource) => {
-  try {
-    const chartAlbums = await fetchBillboard200Albums(Math.min(Math.max(limit * 2, limit), 50))
-    const cached = source ? await getStoredSearchResults(chartAlbums.map(({ artist, name }) => `${artist} ${name}`.trim())) : null
-    const search: SearchLookup = cached ? async (query) => ({ data: cached.get(query) ?? [] }) : searchReleases
-    const matches = await matchBillboardAlbums(chartAlbums, search, limit)
-    if (matches.length) return matches
-    throw new Error('Billboard chart has no matching Discogs albums.')
-  } catch (error) {
-    console.warn('[homepage] Billboard unavailable; using Discogs', error instanceof Error ? error.message : String(error))
-  }
+const getMostHappeningAlbums = async (limit: number) => {
+  const chart = await fetchBillboard200Albums(Math.min(limit * 2, 50))
+  const [previous, cached] = await Promise.all([
+    loadStoredFeaturedSection('featured', MAX_LIMIT),
+    getStoredSearchResults(chart.map(({ artist, name }) => `${artist} ${name}`.trim())).catch((error) => {
+      console.warn('[homepage] chart search cache unavailable', error instanceof Error ? error.message : String(error))
+      return new Map<string, ReleaseSummary[]>()
+    }),
+  ])
+  // Reuse a previous identity only when it matches a row on the new chart. Never backfill ranks
+  // with unrelated popular releases. A failed/empty refresh leaves lastSeenAt unchanged.
+  return matchBillboardAlbums(chart, async (query) => ({ data: [...previous, ...(cached.get(query) ?? [])] }), limit, lookupAlbum)
+}
 
-  const candidates = source ? await source.candidates() : await fetchRecentReleaseCandidatesFromDiscogs(Math.max(limit * 2, 48))
-  return [...candidates]
-    .sort((a, b) => Number(b.popularity ?? 0) - Number(a.popularity ?? 0))
-    .slice(0, limit)
+const getDatedReleases = async (limit: number) => {
+  const albums = await fetchRecentAppleAlbums()
+  const releases: ReleaseSummary[] = []
+  for (const album of albums.slice(0, Math.min(limit, RECENT_LOOKUPS))) {
+    try {
+      const match = await lookupAlbum(album)
+      if (match) releases.push({ ...match, releaseDate: album.releaseDate })
+    } catch (error) {
+      console.warn('[homepage] recent lookup failed', error instanceof Error ? error.message : String(error))
+    }
+  }
+  return releases
 }
 
 const getStoredAlbumIds = async (mode: StoredMode) => {
@@ -253,14 +235,29 @@ const selectSearchDrivenRecentReleases = async (limit: number, source?: Snapshot
 }
 
 const selectRecentReleaseSnapshot = async (limit: number, source?: SnapshotSource) => {
+  const dated = await getDatedReleases(limit).catch((error) => {
+    console.warn('[homepage] recent feed unavailable', error instanceof Error ? error.message : String(error))
+    return []
+  })
   const searchDriven = await selectSearchDrivenRecentReleases(limit, source)
-  if (searchDriven.length >= limit) return searchDriven
-
-  const existingIds = new Set(searchDriven.map((release) => release.id))
-  const fallbackTargetSize = env.HOMEPAGE_REFRESH_MINIMAL ? Math.max(limit * 2, 12) : Math.max(limit * 4, 48)
-  const fallbackCandidates = source ? await source.candidates() : await fetchRecentReleaseCandidatesFromDiscogs(fallbackTargetSize)
-  const fallback = fallbackCandidates.filter((release) => !existingIds.has(release.id))
-  return [...searchDriven, ...fallback].slice(0, limit)
+  // A master and a pressing of the same record can have different Discogs IDs.
+  const albums = new Map<string, ReleaseSummary>()
+  const titles = new Set<string>()
+  const add = (releases: ReleaseSummary[]) => {
+    for (const release of releases) {
+      const key = `${normalizeName(release.artists[0] ?? '')}::${normalizeName(release.name)}`
+      if (albums.has(release.id) || titles.has(key)) continue
+      albums.set(release.id, release)
+      titles.add(key)
+    }
+  }
+  add(dated)
+  add(searchDriven)
+  if (albums.size < limit) {
+    const size = env.HOMEPAGE_REFRESH_MINIMAL ? Math.max(limit * 2, 12) : Math.max(limit * 4, 48)
+    add(await (source ? source.candidates() : fetchRecentReleaseCandidatesFromDiscogs(size)))
+  }
+  return [...albums.values()].slice(0, limit)
 }
 
 const getSourceSnapshotByMode = async (mode: StoredMode, limit: number, source?: SnapshotSource) => {
@@ -268,7 +265,7 @@ const getSourceSnapshotByMode = async (mode: StoredMode, limit: number, source?:
     return selectRecentReleaseSnapshot(limit, source)
   }
 
-  return getMostHappeningAlbums(limit, source)
+  return getMostHappeningAlbums(limit)
 }
 
 const upsertStoredSnapshot = async (mode: StoredMode, snapshot: ReleaseSummary[]) => {
@@ -278,7 +275,7 @@ const upsertStoredSnapshot = async (mode: StoredMode, snapshot: ReleaseSummary[]
     throw new Error(`Homepage refresh returned no albums for ${mode}; preserving the stored snapshot.`)
   }
 
-  await db
+  const save = db
     .insert(storedTrendingAlbum)
     .values(
       snapshot.map((release, index) => {
@@ -286,7 +283,7 @@ const upsertStoredSnapshot = async (mode: StoredMode, snapshot: ReleaseSummary[]
         return {
           mode,
           albumId: normalized.id,
-          rank: index,
+          rank: mode === 'featured' && release.chartRank ? release.chartRank - 1 : index,
           name: normalized.name,
           artists: normalized.artists,
           releaseDate: normalized.releaseDate,
@@ -329,11 +326,25 @@ const upsertStoredSnapshot = async (mode: StoredMode, snapshot: ReleaseSummary[]
       },
     })
 
+  if (mode === 'featured') {
+    // Serialize scheduled and manual refreshes across Workers. Neon runs the batch in one transaction.
+    await db.batch([
+      db.execute(sql`select pg_advisory_xact_lock(750014)`),
+      save,
+      db.delete(storedTrendingAlbum).where(and(
+        eq(storedTrendingAlbum.mode, mode),
+        notInArray(storedTrendingAlbum.albumId, snapshot.map((release) => release.id.trim())),
+      )),
+    ])
+  } else {
+    await save
+  }
+
   return { refreshedAt, insertedOrUpdated: snapshot.length, data: snapshot }
 }
 
 const mergeStoredSnapshot = async (mode: StoredMode, incoming: ReleaseSummary[], maxSize = MAX_STORED_SNAPSHOT_SIZE) => {
-  const existing = await getStoredTrendingAlbums(maxSize, mode)
+  const existing = await loadStoredFeaturedSection(mode, maxSize)
   const merged = Array.from(
     new Map(
       [...incoming, ...existing]
@@ -346,7 +357,7 @@ const mergeStoredSnapshot = async (mode: StoredMode, incoming: ReleaseSummary[],
   return upsertStoredSnapshot(mode, merged)
 }
 
-export const getStoredTrendingAlbums = async (limit = 24, mode: StoredMode = DEFAULT_MODE) => {
+export const loadStoredFeaturedSection = async (mode: StoredMode, limit: number) => {
   try {
     const safeLimit = clampLimit(limit)
     const latestSnapshot = db
@@ -366,6 +377,7 @@ export const getStoredTrendingAlbums = async (limit = 24, mode: StoredMode = DEF
     return rows.map(
       (row): ReleaseSummary => ({
         id: row.albumId,
+        ...(mode === 'featured' ? { chartRank: row.rank + 1 } : {}),
         name: row.name,
         artists: Array.isArray(row.artists) ? row.artists : [],
         releaseDate: row.releaseDate ?? null,
@@ -419,12 +431,10 @@ export const refreshStoredHomeAlbums = async (params?: { happeningLimit?: number
   const happeningLimit = clampLimit(params?.happeningLimit ?? defaultLimit, defaultLimit)
   const recentLimit = clampLimit(params?.recentLimit ?? defaultLimit, defaultLimit)
 
-  // One unhydrated scan feeds both sections. Detail fetching belongs to album requests,
-  // keeping the scheduled job within the free Worker's 50-subrequest budget.
-  let candidates: Promise<ReleaseSummary[]> | undefined
+  // Scheduled refreshes skip interactive searches and detail hydration.
   const source: SnapshotSource = {
-    candidates: () => candidates ??= fetchRecentReleaseCandidatesFromDiscogs(
-      Math.max(happeningLimit * 2, recentLimit * 4, 48), { hydrate: false },
+    candidates: () => fetchRecentReleaseCandidatesFromDiscogs(
+      Math.max(recentLimit * 4, 48), { hydrate: false },
     ),
   }
 

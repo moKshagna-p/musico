@@ -6,8 +6,8 @@ export default {
   theme: {
     extend: {
       fontFamily: {
-        display: ['"Schibsted Grotesk"', ...defaultTheme.fontFamily.sans],
-        sans: ['"Schibsted Grotesk"', ...defaultTheme.fontFamily.sans],
+        display: ['"Schibsted Grotesk Variable"', ...defaultTheme.fontFamily.sans],
+        sans: ['"Schibsted Grotesk Variable"', ...defaultTheme.fontFamily.sans],
       },
       colors: {
         canvas: '#000000',

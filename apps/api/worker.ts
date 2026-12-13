@@ -37,9 +37,9 @@ export default {
       (async () => {
         const { refreshStoredHomeAlbums } = await import('./src/services/trending')
         const home = await refreshStoredHomeAlbums({ happeningLimit: 24, recentLimit: 24 })
-        // ponytail: a few disc-label lookups per run keeps us under subrequest limits; home albums fill in over a few runs.
+        // Leave subrequests for catalog misses. One label can fan out to four pressing lookups.
         const { attachDiscLabels } = await import('./src/services/discLabels')
-        await attachDiscLabels([...home.mostHappening.data, ...home.recentReleases.data], { maxLookups: 4 })
+        await attachDiscLabels([...home.mostHappening.data, ...home.recentReleases.data], { maxLookups: 1 })
       })().catch((error) => {
         console.error('[worker.scheduled] homepage refresh failed', error instanceof Error ? error.message : String(error), error)
       }),

@@ -26,7 +26,6 @@ import {
   getReleasePreviewMap,
   getProfileReleasePreviewMap,
   parseProfileImage,
-  normalizeEmail,
   isMissingTableError,
 } from '../core/utils'
 import { USERNAME_REGEX, MAX_BIO_LENGTH } from '../core/constants'
@@ -647,7 +646,7 @@ export const userRoutes = new Elysia({ prefix: '/api' })
       },
     }
   })
-  .get('/username/check', async ({ query, set }) => {
+  .get('/username/check', async ({ query }) => {
     const usernameValue = readBoundedText(query?.username, 24)
     const username = usernameValue?.toLowerCase() ?? ''
     if (!username || !USERNAME_REGEX.test(username)) {
@@ -667,7 +666,7 @@ export const userRoutes = new Elysia({ prefix: '/api' })
       },
     }
   })
-  .get('/users/search', async ({ request, query, set }) => {
+  .get('/users/search', async ({ query }) => {
     const q = readBoundedText(query?.q, 120)
     if (!q || q.length < 2) {
       return { data: [] }

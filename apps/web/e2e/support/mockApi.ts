@@ -311,8 +311,8 @@ export const installApiMocks = async (page: Page, { admin = false } = {}) => {
       return json(route, { links: {} })
     }
 
-    if (pathname === '/api/artist-logo' && method === 'GET') {
-      return json(route, { logo: null })
+    if (pathname === '/api/artist-logo/image' && method === 'GET') {
+      return json(route, { error: 'No logo for this artist.' }, 404)
     }
 
     if (pathname === '/api/featured' && method === 'GET') {

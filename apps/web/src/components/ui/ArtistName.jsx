@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 
-import { artistLogoImageUrl, getArtistLogo } from '../../services/artistService.js'
+import { artistLogoImageUrl } from '../../services/artistService.js'
 import { inkLogo } from '../../utils/logoInk.js'
 
 // Logos show at most 80px tall, so 160px of source covers 2x screens.
@@ -55,7 +55,7 @@ const ArtistName = ({ artists = [], className = '', logoClassName = HERO_LOGO })
   const solo = artists.length === 1 ? artists[0] : null
   const { data: logo } = useQuery({
     queryKey: ['artist-logo', solo],
-    queryFn: async () => ((await getArtistLogo(solo)) ? loadInkedLogo(solo) : null),
+    queryFn: () => loadInkedLogo(solo).catch(() => null),
     enabled: Boolean(solo),
     staleTime: (query) => (query.state.data ? Infinity : MISS_STALE_MS),
     retry: false,

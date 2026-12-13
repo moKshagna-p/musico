@@ -129,7 +129,6 @@ export const parseProfileImage = (value: unknown) => {
 }
 
 const normalizeAlbumId = (value: unknown) => String(value ?? '').trim()
-export const normalizeEmail = (value: unknown) => String(value ?? '').trim().toLowerCase()
 
 // Drizzle wraps driver errors ("Failed query: ..."), so the Postgres message is on the cause.
 export const isMissingTableError = (error: unknown, table: string) =>

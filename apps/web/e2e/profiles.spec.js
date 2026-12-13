@@ -58,7 +58,7 @@ test('moving between someone else\'s profile, their albums and lists never flash
   expect(profileRequests).toBe(1)
 })
 
-test('your recent top artist shows as their logo when there is one', async ({ page }) => {
+test('the profile loads its top artist logo directly', async ({ page }) => {
   await installApiMocks(page)
   await page.route('**/api/me/dashboard', (route) => route.fulfill({ json: {
     ratings: {}, ratingSummary: { totalRated: 2, averageRating: 4 }, lists: [],
@@ -67,13 +67,16 @@ test('your recent top artist shows as their logo when there is one', async ({ pa
     })),
     profile: { username: 'e2e-user', name: 'E2E User' },
   } }))
-  await page.route('**/api/artist-logo?*', (route) => route.fulfill({ json: { logo: 'https://r2.theaudiodb.com/images/media/artist/logo/daft-punk.png' } }))
   await page.route('**/api/artist-logo/image?*', (route) => route.fulfill({ status: 200, contentType: 'image/png', body: PIXEL_PNG }))
 
   await signIn(page)
   await page.goto('/profile')
   const topArtist = page.locator('div').filter({ has: page.getByText('Recent top artist', { exact: true }) }).last()
   await expect(topArtist.getByRole('img', { name: 'Daft Punk' })).toBeVisible()
+  const logoRequests = await page.evaluate(() => performance.getEntriesByType('resource')
+    .map((entry) => new URL(entry.name).pathname)
+    .filter((path) => path.startsWith('/api/artist-logo')))
+  expect(logoRequests).toEqual(['/api/artist-logo/image'])
 })
 
 test('a profile cached before sign-in uses the signed-in follow state', async ({ page }) => {

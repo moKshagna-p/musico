@@ -8,6 +8,8 @@ import { ListsProvider } from './context/ListsContext.jsx'
 import { RatingsProvider } from './context/RatingsContext.jsx'
 import { homeSectionsQueryOptions } from './queries/homeSections.js'
 import { meBootstrapQueryOptions } from './queries/meBootstrap.js'
+import '@fontsource-variable/schibsted-grotesk'
+import '@fontsource-variable/schibsted-grotesk/wght-italic.css'
 import './index.css'
 import { installAlbumMorphs } from './utils/morph.js'
 

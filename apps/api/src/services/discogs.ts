@@ -7,7 +7,7 @@ import type { ReleaseDetails, ReleaseSummary } from '../core/types'
 
 import { db } from '../core/db'
 import { env } from '../core/env'
-import { releaseCache as releaseCacheTable, searchCache as searchCacheTable } from '../core/schema'
+import { releaseCache as releaseCacheTable, searchCache as searchCacheTable, storedTrendingAlbum } from '../core/schema'
 
 const DISCOGS_BASE = 'https://api.discogs.com'
 const sanitizeDiscogsCredential = (value?: string) => {
@@ -38,7 +38,6 @@ const EXPANDED_SEARCH_RESULT_LIMIT = 60
 const SMART_SEARCH_PRIMARY_LIMIT = 6
 const SMART_SEARCH_STRONG_MATCH_THRESHOLD = 0.72
 const SMART_SEARCH_CLOSE_MATCH_THRESHOLD = 0.56
-const SMART_SEARCH_CORRECTION_TRIGGER_SCORE = 0.7
 const DISCOGS_MIN_REQUEST_INTERVAL_MS = env.DISCOGS_MIN_REQUEST_INTERVAL_MS
 const DISCOGS_MAX_RETRIES = env.DISCOGS_MAX_RETRIES
 const DISCOGS_REQUEST_TIMEOUT_MS = env.DISCOGS_REQUEST_TIMEOUT_MS
@@ -291,7 +290,11 @@ const upsertReleaseDetailsCache = async (release: ReleaseDetails) => {
     })
 }
 
-export const requestDiscogs = async (endpoint: string, params: Record<string, string | number | undefined> = {}) => {
+export const requestDiscogs = async (
+  endpoint: string,
+  params: Record<string, string | number | undefined> = {},
+  { singleAttempt = false } = {},
+) => {
   const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
   const throttleDiscogs = async () => {
     const now = Date.now()
@@ -364,6 +367,7 @@ export const requestDiscogs = async (endpoint: string, params: Record<string, st
 
     await throttleDiscogs()
     let response = await fetchWithTimeout(makeUrl(false), makeHeaders(true))
+    if (singleAttempt) return response
 
     // Some Discogs setups only accept user token via query param.
     if (response.status === 401 && DISCOGS_TOKEN) {
@@ -380,12 +384,13 @@ export const requestDiscogs = async (endpoint: string, params: Record<string, st
     return response
   }
 
-  for (let attempt = 0; attempt <= DISCOGS_MAX_RETRIES; attempt += 1) {
+  const maxRetries = singleAttempt ? 0 : DISCOGS_MAX_RETRIES
+  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     let response: Response
     try {
       response = await fetchWithAuthFallback()
     } catch (error) {
-      if (attempt >= DISCOGS_MAX_RETRIES) throw error
+      if (attempt >= maxRetries) throw error
       const delayMs = backoffMs(attempt)
       discogsNextRequestAt = Math.max(discogsNextRequestAt, Date.now() + delayMs)
       await wait(delayMs)
@@ -396,7 +401,7 @@ export const requestDiscogs = async (endpoint: string, params: Record<string, st
     }
 
     const retryableStatus = response.status === 429 || response.status >= 500
-    if (retryableStatus && attempt < DISCOGS_MAX_RETRIES) {
+    if (retryableStatus && attempt < maxRetries) {
       const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'))
       const delayMs = Math.max(backoffMs(attempt), retryAfterMs ?? 0)
       discogsNextRequestAt = Math.max(discogsNextRequestAt, Date.now() + delayMs)
@@ -429,16 +434,16 @@ const toReleaseSummaryArray = (value: unknown): ReleaseSummary[] => {
   return value.filter(Boolean).map((entry) => toReleaseSummary(entry as ReleaseSummary))
 }
 
-// ponytail: stored catalog results stay usable indefinitely; add scheduled search refreshes if stale catalogs become measurable.
-export const shouldServeStoredSearchCache = (cached: { payload?: unknown } | null | undefined) =>
-  toReleaseSummaryArray(cached?.payload).length > 0
+type StoredSearch = typeof searchCacheTable.$inferSelect
+export const shouldServeStoredSearchCache = (cached: StoredSearch | undefined) =>
+  isNotExpired(cached?.expiresAt) && isDiscogsCacheFresh(cached?.refreshedAt) && toReleaseSummaryArray(cached?.payload).length > 0
 
 export const selectStoredSearchCache = <T extends Pick<typeof searchCacheTable.$inferSelect, 'queryHash' | 'normalizedQuery' | 'payload'>>(
   rows: T[],
   queryHash: string,
   normalizedQuery: string,
 ) => rows.find((row) =>
-  matchesSearchCacheQuery(row, queryHash, normalizedQuery) && shouldServeStoredSearchCache(row),
+  matchesSearchCacheQuery(row, queryHash, normalizedQuery) && toReleaseSummaryArray(row.payload).length > 0,
 )
 
 const variantMarkers = [
@@ -663,6 +668,15 @@ const mapDiscogsMasterSearchResults = (results: any[]): ReleaseSummary[] =>
     })
     .filter(Boolean) as ReleaseSummary[]
 
+// Homepage discovery needs exactly one request per miss, including on provider errors.
+// Omit the album filter here because Billboard also ranks compilations and EPs.
+export const findHomepageMasters = async (artist: string, title: string) => {
+  const response = await requestDiscogs('/database/search', {
+    type: 'master', artist, release_title: title, per_page: SEARCH_RESULTS_PER_PAGE, page: 1,
+  }, { singleAttempt: true })
+  return mapDiscogsMasterSearchResults(response?.results ?? []).filter(isReleasedAlbum)
+}
+
 export const normalizeSearchValue = (value = '') =>
   value
     .toLowerCase()
@@ -724,6 +738,33 @@ const fuzzyScore = (query: string, candidate: string): number => {
 
 const FUZZY_SIMILARITY_THRESHOLD = 0.45
 
+// A transposed title can leave Discogs with no suggestions. Only correct to a known
+// recent title, optionally preceded by the exact artist. The corrected search still uses Discogs.
+const recentTitleCorrection = async (query: string) => {
+  const normalized = normalizeSearchValue(query)
+  if (normalized.length < 5) return null
+  const albums = await db.select({ name: storedTrendingAlbum.name, artists: storedTrendingAlbum.artists })
+    .from(storedTrendingAlbum)
+    .where(eq(storedTrendingAlbum.mode, 'recent-popular'))
+    .orderBy(desc(storedTrendingAlbum.lastSeenAt))
+    .limit(50)
+  for (const { name, artists } of albums) {
+    const title = normalizeSearchValue(name)
+    if (title.length < 5 || !artists[0]) continue
+    const prefix = normalizeSearchValue(artists[0]) + ' '
+    const input = normalized.startsWith(prefix) ? normalized.slice(prefix.length) : normalized
+    if (input.length !== title.length) continue
+    for (let i = 0; i < input.length - 1; i++) {
+      if (input[i] === title[i]) continue
+      if (input.slice(0, i) + input[i + 1] + input[i] + input.slice(i + 2) === title) {
+        return `${artists[0]} ${name}`
+      }
+      break
+    }
+  }
+  return null
+}
+
 const fetchFuzzySuggestions = async (sourceQuery: string): Promise<string | null> => {
   const [masterResultsResponse, artistResultsResponse] = await Promise.all([
     requestDiscogs('/database/search', {
@@ -742,7 +783,7 @@ const fetchFuzzySuggestions = async (sourceQuery: string): Promise<string | null
   const masterResults = Array.isArray(masterResultsResponse?.results) ? masterResultsResponse.results : []
   const artistResults = Array.isArray(artistResultsResponse?.results) ? artistResultsResponse.results : []
   const results = [...masterResults, ...artistResults]
-  if (!results.length) return null
+  if (!results.length) return recentTitleCorrection(sourceQuery)
 
   let bestCandidate: string | null = null
   let bestScore = 0
@@ -1067,7 +1108,7 @@ export const fetchRecentReleaseCandidatesFromDiscogs = async (targetSize = FEATU
       responses.push(await requestDiscogs('/database/search', {
         per_page: perPage, page, type: 'release', format: 'album', year,
         sort: 'year', sort_order: 'desc',
-      }))
+      }, { singleAttempt: options.hydrate === false }))
     }
   }
 
@@ -1188,7 +1229,7 @@ const refreshSearchQuery = async (queryHash: string, normalizedQuery: string, so
     const rankedChronological = dedupeByReleaseId(sortReleasedAlbumsChronologically(curated, artistCandidates))
     const expanded = buildSmartSearchResults(rankedChronological, sourceQuery, EXPANDED_SEARCH_RESULT_LIMIT)
 
-    await upsertSearchCache(queryHash, normalizedQuery, expanded.data)
+    if (expanded.data.length) await upsertSearchCache(queryHash, normalizedQuery, expanded.data)
     return expanded
   })()
 
@@ -1236,63 +1277,53 @@ const pageSearchBatch = (batch: RankedSearchBatch, limit: number, offset: number
   }
 }
 
+const loadSearchBatch = async (query: string) => {
+  const key = normalizeCacheQuery(query)
+  const hash = createQueryHash(key)
+  const cached = await getCachedSearch(hash, key)
+  const fromCache = () => buildSmartSearchResults(toReleaseSummaryArray(cached?.payload), query, EXPANDED_SEARCH_RESULT_LIMIT)
+  if (shouldServeStoredSearchCache(cached)) return fromCache()
+  try {
+    const refreshed = await refreshSearchQuery(hash, key, query)
+    return !refreshed.data.length && cached ? fromCache() : refreshed
+  } catch (error) {
+    if (!cached) throw error
+    console.warn('[search] refresh failed; serving stored results', error instanceof Error ? error.message : String(error))
+    return fromCache()
+  }
+}
+
 export const searchReleases = async (query: string, options: SearchOptions = {}): Promise<SearchResult> => {
   const trimmed = query?.trim()
   if (!trimmed) return { data: [] }
 
   const limit = clampSearchLimit(options.limit)
   const offset = clampSearchOffset(options.offset)
-  const normalizedQuery = normalizeCacheQuery(trimmed)
-  const queryHash = createQueryHash(normalizedQuery)
-  const cached = await getCachedSearch(queryHash, normalizedQuery)
-  const cachedPayload = toReleaseSummaryArray(cached?.payload)
-
-  const getCorrectedSearchResults = async (corrected: string) => {
-    const correctedNorm = normalizeCacheQuery(corrected)
-    const correctedHash = createQueryHash(correctedNorm)
-
-    const correctedCached = await getCachedSearch(correctedHash, correctedNorm)
-    const correctedPayload = toReleaseSummaryArray(correctedCached?.payload)
-
-    if (shouldServeStoredSearchCache(correctedCached)) {
-      return buildSmartSearchResults(correctedPayload, corrected, EXPANDED_SEARCH_RESULT_LIMIT)
-    }
-
-    return refreshSearchQuery(correctedHash, correctedNorm, corrected)
-  }
-
-  if (shouldServeStoredSearchCache(cached)) {
-    const cachedSmart = buildSmartSearchResults(cachedPayload, trimmed, EXPANDED_SEARCH_RESULT_LIMIT)
-    return pageSearchBatch(cachedSmart, limit, offset)
-  }
 
   try {
-    const results = await refreshSearchQuery(queryHash, normalizedQuery, trimmed)
-
-    if (results.data.length && results.bestMatchScore >= SMART_SEARCH_CORRECTION_TRIGGER_SCORE) {
-      return pageSearchBatch(results, limit, offset)
-    }
+    const results = await loadSearchBatch(trimmed)
 
     if (results.data.length && results.bestMatchScore >= SMART_SEARCH_CLOSE_MATCH_THRESHOLD) {
       return pageSearchBatch(results, limit, offset)
     }
 
     // ─── Fuzzy fallback: try to find an approximate match ────────────
-    const corrected = await fetchFuzzySuggestions(trimmed)
-    if (corrected && normalizeSearchValue(corrected) !== normalizeSearchValue(trimmed)) {
-      const correctedResults = await getCorrectedSearchResults(corrected)
-      if (correctedResults.data.length && correctedResults.bestMatchScore > results.bestMatchScore) {
-        return { ...pageSearchBatch(correctedResults, limit, offset), correctedQuery: corrected }
+    try {
+      const corrected = await fetchFuzzySuggestions(trimmed)
+      if (corrected && normalizeSearchValue(corrected) !== normalizeSearchValue(trimmed)) {
+        const correctedResults = await loadSearchBatch(corrected)
+        if (correctedResults.data.length && correctedResults.bestMatchScore > results.bestMatchScore) {
+          return { ...pageSearchBatch(correctedResults, limit, offset), correctedQuery: corrected }
+        }
       }
+    } catch (error) {
+      if (!results.data.length) throw error
+      console.warn('[search] suggestions unavailable', error instanceof Error ? error.message : String(error))
     }
 
     return pageSearchBatch(results, limit, offset)
   } catch (error) {
     console.error('[search] refresh failed', error instanceof Error ? error.message : String(error))
-    if (shouldServeStoredSearchCache(cached)) {
-      const cachedSmart = buildSmartSearchResults(cachedPayload, trimmed, EXPANDED_SEARCH_RESULT_LIMIT)
-      return pageSearchBatch(cachedSmart, limit, offset)
-    }
     throw new Error('Search unavailable right now. Please try again shortly.')
   }
 }

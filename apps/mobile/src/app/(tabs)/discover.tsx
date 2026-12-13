@@ -1,9 +1,10 @@
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { ActivityIndicator, View } from 'react-native'
 import Animated, { FadeIn, FadeInDown } from 'react-native-reanimated'
 
 import { api, getRecentPopular, searchReleases } from '@/lib/api'
+import { recentFromHome } from '@/lib/home'
 import { useAuth } from '@/lib/state'
 import { AlbumGrid } from '@/ui/album'
 import { Display, EmptyNote, Muted, Pill, SectionHeading } from '@/ui/kit'
@@ -17,7 +18,12 @@ export default function Discover() {
   const [draft, setDraft] = useState('')
   const [query, setQuery] = useState('')
 
-  const recent = useQuery({ queryKey: ['featured', 'recent-popular'], queryFn: getRecentPopular })
+  const client = useQueryClient()
+  const recent = useQuery({
+    queryKey: ['featured', 'recent-popular'],
+    queryFn: getRecentPopular,
+    ...recentFromHome(client),
+  })
   const results = useInfiniteQuery({
     queryKey: ['search-results', query],
     queryFn: ({ pageParam }) => searchReleases(query, pageParam),

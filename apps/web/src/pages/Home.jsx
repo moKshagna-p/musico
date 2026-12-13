@@ -1,3 +1,4 @@
+import { useCallback } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { FaStar } from 'react-icons/fa'
 import { FiArrowUpRight } from 'react-icons/fi'
@@ -27,9 +28,9 @@ const Home = () => {
   const loading = homeSectionsQuery.isLoading && !homeSectionsQuery.data
   const topAlbum = mostHappeningAlbums[0]
 
-  const handleAlbumSelect = (id, album) => {
+  const handleAlbumSelect = useCallback((id, album) => {
     navigate(`/album/${id}`, { state: { from: '/', query: '', album } })
-  }
+  }, [navigate])
 
   return (
     <PageTransition bleed>
@@ -47,7 +48,7 @@ const Home = () => {
             </div>
             <div className="min-w-0 max-w-2xl">
               <p className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-black/30 px-3 py-1 text-xs font-medium text-paper/90 backdrop-blur">
-                No. 1 on this week&rsquo;s chart
+                No. {topAlbum.chartRank ?? 1} on this week&rsquo;s chart
               </p>
               <h1 className="mt-5 text-balance font-display text-5xl leading-[0.92] text-paper tablet:text-7xl">{topAlbum.name}</h1>
               <ArtistName artists={topAlbum.artists} className="mt-4 text-lg font-medium text-paper/85 tablet:text-xl" />

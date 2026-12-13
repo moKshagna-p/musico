@@ -168,28 +168,14 @@ export const RatingsProvider = ({ children }) => {
     [ratings],
   )
 
-  const getCommunityStats = useCallback(
-    (album) => {
-      if (!album) return { average: 0, total: 0 }
-      const average = Number(album.communityRating)
-      const total = Number(album.reviewCount)
-      return {
-        average: Number.isFinite(average) ? average : 0,
-        total: Number.isFinite(total) ? total : 0,
-      }
-    },
-    [],
-  )
-
   const value = useMemo(
     () => ({
       ratings,
       loadingRatings,
       rateAlbum,
       getUserRating,
-      getCommunityStats,
     }),
-    [ratings, loadingRatings, rateAlbum, getUserRating, getCommunityStats],
+    [ratings, loadingRatings, rateAlbum, getUserRating],
   )
 
   return <RatingsContext.Provider value={value}>{children}</RatingsContext.Provider>

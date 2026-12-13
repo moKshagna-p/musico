@@ -1,9 +1,10 @@
 import test from 'node:test'
+import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { QueryClient } from '@tanstack/react-query'
 
 import api from './apiClient.js'
-import { getHomeSections, getReleaseDetails, updateAlbumCommunityStatsInCache } from './discogsService.js'
+import { getHomeSections, getReleaseDetails, searchReleases, updateAlbumCommunityStatsInCache } from './discogsService.js'
 import { homeSectionsQueryOptions, updateHomeSectionsCommunityStats } from '../queries/homeSections.js'
 
 const album = {
@@ -13,6 +14,26 @@ const album = {
   cover: null,
   releaseYear: 2025,
 }
+
+test('the homepage preload matches the credentialed query URL', async () => {
+  const config = JSON.parse(readFileSync(new URL('../../vercel.json', import.meta.url), 'utf8'))
+  const home = config.headers.find((rule) => rule.source === '/')
+  const preload = home.headers.find((header) => header.key === 'Link')
+  const originalAdapter = api.defaults.adapter
+  let request
+  api.defaults.adapter = async (config) => {
+    request = config
+    return { data: {}, status: 200, statusText: 'OK', headers: {}, config }
+  }
+  try {
+    await homeSectionsQueryOptions.queryFn({})
+    const url = new URL(api.getUri(request))
+    assert.equal(request.withCredentials, true)
+    assert.equal(preload.value, `<${url.pathname}${url.search}>; rel=preload; as=fetch; crossorigin=use-credentials`)
+  } finally {
+    api.defaults.adapter = originalAdapter
+  }
+})
 
 test('re-fetches home sections after a partial failure', async () => {
   const originalAdapter = api.defaults.adapter
@@ -178,6 +199,59 @@ test('release scores bypass a persisted cache across visits', async () => {
     assert.equal((await getReleaseDetails(album.id)).communityRating, 4)
     assert.equal((await getReleaseDetails(album.id)).communityRating, 4.5)
     assert.equal(calls, 2)
+  } finally {
+    api.defaults.adapter = originalAdapter
+    globalThis.localStorage = originalStorage
+  }
+})
+
+test('rating changes only rewrite search pages containing the album', async () => {
+  const originalAdapter = api.defaults.adapter
+  const originalStorage = globalThis.localStorage
+  const pages = new Map()
+  const writes = []
+  globalThis.localStorage = {
+    getItem: (key) => pages.get(key),
+    setItem: (key, value) => {
+      writes.push(key)
+      pages.set(key, value)
+    },
+  }
+  api.defaults.adapter = async (config) => ({
+    data: { data: [{ ...album, id: config.params.q }] },
+    status: 200, statusText: 'OK', headers: {}, config,
+  })
+  try {
+    await searchReleases('first')
+    await searchReleases('second')
+    writes.length = 0
+    updateAlbumCommunityStatsInCache({ albumId: 'first', communityRating: 4, reviewCount: 1 })
+    assert.equal(writes.length, 1)
+    assert.equal((await searchReleases('first')).data[0].communityRating, 4)
+    assert.equal((await searchReleases('second')).data[0].communityRating, undefined)
+  } finally {
+    api.defaults.adapter = originalAdapter
+    globalThis.localStorage = originalStorage
+  }
+})
+
+test('a previously empty search can find a newly indexed album immediately', async () => {
+  const originalAdapter = api.defaults.adapter
+  const originalStorage = globalThis.localStorage
+  let calls = 0
+  const writes = []
+  globalThis.localStorage = {
+    getItem: () => JSON.stringify({ timestamp: Date.now(), data: [] }),
+    setItem: (_, value) => writes.push(JSON.parse(value).data),
+  }
+  api.defaults.adapter = async (config) => ({
+    data: { data: ++calls === 1 ? [] : [album] },
+    status: 200, statusText: 'OK', headers: {}, config,
+  })
+  try {
+    assert.deepEqual((await searchReleases('new album')).data, [])
+    assert.deepEqual((await searchReleases('new album')).data, [album])
+    assert.deepEqual(writes, [[album]])
   } finally {
     api.defaults.adapter = originalAdapter
     globalThis.localStorage = originalStorage

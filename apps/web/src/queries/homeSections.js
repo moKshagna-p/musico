@@ -4,8 +4,7 @@ import {
   updateAlbumCommunityStatsInCache,
 } from '../services/discogsService.js'
 
-// Fetch a larger set than the page initially displays so client-side
-// pagination works without additional API calls.
+// Keep the homepage preload in vercel.json in sync with this request.
 const HOME_SECTION_FETCH_LIMIT = 24
 
 export const homeSectionsQueryOptions = {

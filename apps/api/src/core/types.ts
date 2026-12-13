@@ -1,4 +1,4 @@
-export interface Track {
+interface Track {
   id: string
   name: string
   duration_ms: number
@@ -6,6 +6,7 @@ export interface Track {
 }
 
 export interface ReleaseSummary {
+  chartRank?: number
   id: string
   name: string
   artists: string[]

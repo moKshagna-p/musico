@@ -6,7 +6,6 @@ test('serves home from stored snapshots without synchronously refreshing provide
     import { Elysia } from 'elysia'
 
     mock.module('./src/services/trending.ts', () => ({
-      getStoredTrendingAlbumsEnsuringFresh: async () => { throw new Error('provider unavailable') },
       loadStoredFeaturedSection: async () => [],
     }))
     mock.module('./src/services/discogs.ts', () => ({ getReleaseDetails: async () => ({}) }))

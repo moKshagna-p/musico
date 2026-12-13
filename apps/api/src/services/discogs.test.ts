@@ -3,6 +3,7 @@ import { expect, test } from 'bun:test'
 const {
   buildSmartSearchResults,
   fetchRecentReleaseCandidatesFromDiscogs,
+  findHomepageMasters,
   isDiscogsCacheFresh,
   matchesSearchCacheQuery,
   normalizeSearchValue,
@@ -84,12 +85,16 @@ test('reuses matching search caches across cache key version changes', () => {
   )).toBe(false)
 })
 
-test('serves stored search results after their provider refresh window expires', () => {
-  expect(shouldServeStoredSearchCache({
+test('only populated, unexpired searches inside the provider window skip a refresh', () => {
+  const row = {
     payload: [{ id: 'm:1001', name: 'Discovery', artists: ['Daft Punk'] }],
-    expiresAt: new Date('2026-01-01T00:00:00.000Z'),
-  })).toBe(true)
-  expect(shouldServeStoredSearchCache({ payload: [], expiresAt: new Date() })).toBe(false)
+    expiresAt: new Date(Date.now() + 60000),
+    refreshedAt: new Date(),
+  }
+  expect(shouldServeStoredSearchCache(row)).toBe(true)
+  expect(shouldServeStoredSearchCache({ ...row, expiresAt: new Date(0) })).toBe(false)
+  expect(shouldServeStoredSearchCache({ ...row, refreshedAt: new Date(0) })).toBe(false)
+  expect(shouldServeStoredSearchCache({ ...row, payload: [] })).toBe(false)
 })
 
 test('selects an older populated cache when the newest matching row is empty', () => {
@@ -201,4 +206,74 @@ test('configured relay refuses redirects without forwarding credentials to anoth
   const result = JSON.parse(stdout)
   expect(result.calls).toBe(1)
   expect(result.message).toContain('Discogs request failed: 302')
+})
+
+test('targeted homepage lookup uses one request even on throttling', async () => {
+  const original = globalThis.fetch
+  const urls: URL[] = []
+  globalThis.fetch = async (input) => {
+    urls.push(new URL(String(input)))
+    return new Response('', { status: 429 })
+  }
+  try {
+    await expect(findHomepageMasters('Artist', 'Album')).rejects.toThrow('429')
+    expect(urls).toHaveLength(1)
+    expect(urls[0].searchParams.get('type')).toBe('master')
+    expect(urls[0].searchParams.get('artist')).toBe('Artist')
+    expect(urls[0].searchParams.get('release_title')).toBe('Album')
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test('search refreshes an expired artist catalog, keeps stale data on outages and corrects transposed recent titles', async () => {
+  const script = `
+    import { mock } from 'bun:test'
+    import { drizzle } from 'drizzle-orm/pg-proxy'
+    process.env.DISCOGS_MIN_REQUEST_INTERVAL_MS = '1'
+    let scenario = 'fresh'
+    let writes = 0
+    let requests = 0
+    const db = drizzle(async (sql, params) => {
+      if (sql.startsWith('insert')) {
+        writes++
+        return { rows: [] }
+      }
+      if (sql.includes('stored_trending_album')) return { rows: [['Nitrous', ['Don Toliver']]] }
+      if (params[1] !== 'don toliver') return { rows: [] }
+      const now = new Date().toISOString()
+      const expires = new Date(scenario === 'fresh' ? Date.now() + 60000 : 0).toISOString()
+      const payload = [{ id: 'm:1', name: 'Octane', artists: ['Don Toliver'], releaseYear: 2026 }]
+      return { rows: [['old-hash', 'don toliver', payload, expires, now, now, now]] }
+    })
+    mock.module('./src/core/db.ts', () => ({ db }))
+    globalThis.fetch = async (input) => {
+      requests++
+      const url = new URL(String(input))
+      if (scenario === 'offline') return new Response('', { status: 400 })
+      if (scenario === 'empty' || url.searchParams.get('q')?.toLowerCase().includes('nitorus')) return Response.json({ results: [] })
+      return Response.json({ results: [{ id: 2, title: 'Don Toliver - Nitrous', year: new Date().getFullYear(), format: ['File', 'Album'] }] })
+    }
+    const { searchReleases } = await import('./src/services/discogs.ts')
+    const outcomes = []
+    for (const mode of ['fresh', 'offline', 'empty', 'expired']) {
+      scenario = mode
+      const result = await searchReleases('Don Toliver')
+      outcomes.push([result.data[0]?.name, requests, writes])
+    }
+    for (const q of ['Nitorus', 'Don Toliver Nitorus', 'Other Artist Nitorus']) {
+      const result = await searchReleases(q)
+      outcomes.push([result.data[0]?.name, result.correctedQuery])
+    }
+    console.log(JSON.stringify(outcomes))
+  `
+  const child = Bun.spawn([process.execPath, '--eval', script], {
+    cwd: new URL('../..', import.meta.url).pathname, stdout: 'pipe', stderr: 'pipe',
+  })
+  const [exitCode, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])
+  expect(exitCode, stderr).toBe(0)
+  expect(JSON.parse(stdout)).toEqual([
+    ['Octane', 0, 0], ['Octane', 1, 0], ['Octane', 2, 0], ['Nitrous', 4, 1],
+    ['Nitrous', 'Don Toliver Nitrous'], ['Nitrous', 'Don Toliver Nitrous'], [null, null],
+  ])
 })

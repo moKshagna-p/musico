@@ -1,4 +1,4 @@
-import { Feather } from '@expo/vector-icons'
+import Feather from '@expo/vector-icons/Feather'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Image } from 'expo-image'
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator'
@@ -23,7 +23,7 @@ type MediaItem = SavedMedia
 
 // Tweet-style layouts, as on the web: one item keeps its shape, 2-4 share a 16:9 frame (the first of three runs tall).
 // Tiles are sized from the frame's own measured width, since the composer's padding makes it narrower than the page.
-export const MediaGrid = <T extends { width?: number; height?: number }>({ items, renderTile }: { items: T[]; renderTile: (item: T, index: number) => React.ReactNode }) => {
+const MediaGrid = <T extends { width?: number; height?: number }>({ items, renderTile }: { items: T[]; renderTile: (item: T, index: number) => React.ReactNode }) => {
   const [frameWidth, setFrameWidth] = useState(0)
   if (!items.length) return null
   if (items.length === 1) {
@@ -47,7 +47,7 @@ export const MediaGrid = <T extends { width?: number; height?: number }>({ items
 }
 
 // Images in a review open full screen; the tile zooms up into the viewer (the web's review-media morph).
-export const ReviewMedia = ({ media = [] }: { media?: MediaItem[] }) => {
+const ReviewMedia = ({ media = [] }: { media?: MediaItem[] }) => {
   const [open, setOpen] = useState<number | null>(null)
   const images = media.filter((item) => item.kind === 'image')
   if (!media.length) return null
@@ -146,7 +146,7 @@ const GifPicker = ({ onPick, onClose }: { onPick: (gif: Gif) => void; onClose: (
 // Composer with tweet-style media: up to 4 images or one GIF. Images upload as soon as they're picked,
 // so Post only has to attach them (the web's ReviewInput). Each person has one review per album and saving replaces
 // it, so a saved review opens here for editing, attachments included, rather than being silently overwritten.
-export const ReviewComposer = ({ album, saved }: { album: Album; saved?: { content?: string | null; media?: SavedMedia[] } | null }) => {
+const ReviewComposer = ({ album, saved }: { album: Album; saved?: { content?: string | null; media?: SavedMedia[] } | null }) => {
   const queryClient = useQueryClient()
   const [draft] = useState(() => toDraft(saved))
   const [content, setContent] = useState(draft.content)
@@ -280,7 +280,7 @@ export const ReviewComposer = ({ album, saved }: { album: Album; saved?: { conte
   )
 }
 
-export const ReviewCard = ({ review, index }: { review: any; index: number }) => (
+const ReviewCard = ({ review, index }: { review: any; index: number }) => (
   <Animated.View entering={FadeInDown.delay(Math.min(index, 6) * 50).duration(400).easing(easeOut)} style={styles.review}>
     <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
       <Pressable

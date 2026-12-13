@@ -1,4 +1,4 @@
-import { Feather } from '@expo/vector-icons'
+import Feather from '@expo/vector-icons/Feather'
 import { useQueryClient } from '@tanstack/react-query'
 import * as Haptics from 'expo-haptics'
 import { Image } from 'expo-image'
@@ -14,7 +14,7 @@ import { colors, fonts } from './theme'
 
 const openProfile = (username?: string | null) => username && router.push({ pathname: '/user/[username]', params: { username } })
 
-export const PersonName = ({ person }: { person?: any }) => (
+const PersonName = ({ person }: { person?: any }) => (
   <T onPress={person?.username ? () => openProfile(person.username) : undefined} style={{ fontFamily: fonts.medium }}>
     {person?.username ?? person?.name ?? 'Unknown'}
   </T>

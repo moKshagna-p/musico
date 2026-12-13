@@ -6,7 +6,7 @@ import { useEffect, useRef, useState, type ComponentRef } from 'react'
 import { ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 
-import { getArtistImage, getHomeSections, type Album } from '@/lib/api'
+import { getArtistImage, homeSectionsQuery, type Album } from '@/lib/api'
 import { useMe } from '@/lib/state'
 import { AlbumCard, AlbumCardSkeleton, openAlbum } from '@/ui/album'
 import { HeroVideo } from '@/ui/HeroVideo'
@@ -23,7 +23,7 @@ const ADVANCE_MS = 6000
 // deck that turns itself, the rest of the top 20 as compact rows paged sideways, then a shelf of new releases.
 export default function Home() {
   const insets = useSafeAreaInsets()
-  const home = useQuery({ queryKey: ['home-sections'], queryFn: getHomeSections })
+  const home = useQuery(homeSectionsQuery)
   const loading = home.isLoading
   const error = home.error?.message ?? home.data?.error ?? null
   const chart = home.data?.mostHappening ?? []
@@ -83,7 +83,7 @@ const HeroDeck = ({ albums, loading }: { albums: Album[]; loading: boolean }) =>
         onScrollEndDrag={() => setHolding(false)}
         onMomentumScrollEnd={(event) => setPage(Math.round(event.nativeEvent.contentOffset.x / width))}
       >
-        {albums.map((album, index) => <HeroPage key={album.id} album={album} rank={index + 1} width={width} height={tall} active={index === page} />)}
+        {albums.map((album, index) => <HeroPage key={album.id} album={album} rank={album.chartRank ?? index + 1} width={width} height={tall} active={index === page} />)}
       </ScrollView>
       <Dots count={albums.length} current={page} style={{ position: 'absolute', bottom: 18, left: 0, right: 0 }} />
     </View>
@@ -131,7 +131,7 @@ const ChartPages = ({ albums, loading }: { albums: Album[]; loading: boolean }) 
   const pages = Array.from({ length: Math.ceil(items.length / ROWS_PER_PAGE) }, (_, page) => items.slice(page * ROWS_PER_PAGE, (page + 1) * ROWS_PER_PAGE))
   return (
     <View style={{ marginTop: 28 }}>
-      <SectionTitle title={`Rounding out the top ${CHART_END}`} />
+      <SectionTitle title="More from this week’s chart" />
       <ScrollView
         horizontal
         pagingEnabled
@@ -142,9 +142,9 @@ const ChartPages = ({ albums, loading }: { albums: Album[]; loading: boolean }) 
         {pages.map((rows, page) => (
           <View key={page} style={{ width, paddingHorizontal: GUTTER }}>
             {rows.map((album, row) => {
-              const rank = FEATURED + page * ROWS_PER_PAGE + row + 1
               const line = row < rows.length - 1 && styles.rowLine
               if (loading) return <ChartRowSkeleton key={row} />
+              const rank = album.chartRank ?? FEATURED + page * ROWS_PER_PAGE + row + 1
               const mine = ratings[String(album.id)]?.rating
               return (
                 <Press key={album.id} onPress={() => openAlbum(album)} scaleTo={0.98} style={[styles.row, line]} accessibilityRole="link" accessibilityLabel={`Number ${rank}, ${album.name}`}>

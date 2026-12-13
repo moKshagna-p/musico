@@ -1,5 +1,5 @@
 import { validatedRequest, AlbumSchema } from './apiClient.js'
-import { z } from 'zod'
+import { z } from 'zod/mini'
 
 const CACHE_WINDOW = 1000 * 60 * 60 // 1 hour
 const FEATURED_CACHE_WINDOW = 1000 * 60 * 5 // 5 minutes
@@ -14,7 +14,6 @@ const homeSectionsCache = {
   },
 }
 const SEARCH_CACHE_PREFIX = `musico:search:${SEARCH_CACHE_VERSION}:`
-const RELEASE_CACHE_PREFIX = 'musico:release:'
 
 const storage = {
   get: (key) => {
@@ -93,45 +92,18 @@ export const updateAlbumCommunityStatsInCache = ({ albumId, communityRating, rev
     normalizedCount,
   )
 
-  try {
-    const keysToDelete = []
-
-    for (const key of recentCacheKeys) {
-      if (!localStorage.getItem(key)) {
-        keysToDelete.push(key)
-        continue
-      }
-
-      if (key === `${RELEASE_CACHE_PREFIX}${normalizedAlbumId}`) {
-        const cachedRelease = storage.get(key)
-        if (cachedRelease?.data) {
-          storage.set(key, {
-            ...cachedRelease,
-            data: patchAlbumStats(cachedRelease.data, normalizedAlbumId, normalizedRating, normalizedCount),
-          })
-        }
-        continue
-      }
-
-      if (!key.startsWith(SEARCH_CACHE_PREFIX)) continue
-
-      const cachedSearch = storage.get(key)
-      if (!cachedSearch?.data) continue
-
-      storage.set(key, {
-        ...cachedSearch,
-        data: patchAlbumStatsInCollection(
-          cachedSearch.data,
-          normalizedAlbumId,
-          normalizedRating,
-          normalizedCount,
-        ),
-      })
+  for (const key of recentCacheKeys) {
+    const cached = storage.get(key)
+    if (!Array.isArray(cached?.data)) {
+      recentCacheKeys.delete(key)
+      continue
     }
+    if (!cached.data.some((album) => String(album?.id) === normalizedAlbumId)) continue
 
-    keysToDelete.forEach((key) => recentCacheKeys.delete(key))
-  } catch {
-    // Ignore storage access failures.
+    storage.set(key, {
+      ...cached,
+      data: patchAlbumStatsInCollection(cached.data, normalizedAlbumId, normalizedRating, normalizedCount),
+    })
   }
 }
 
@@ -147,7 +119,7 @@ export const getRecentPopularReleases = async (limit = 24) => {
   const data = Array.isArray(response?.data) ? response.data : []
   const result = AlbumArraySchema.safeParse(data)
   if (!result.success) {
-    console.warn('[Validation Warning] Recent popular releases malformed:', result.error.format())
+    console.warn('[Validation Warning] Recent popular releases malformed:', z.formatError(result.error))
   }
 
   recentPopularCache.timestamp = Date.now()
@@ -190,12 +162,12 @@ export const getHomeSections = async (options = {}) => {
 
   const mostHappeningResult = AlbumArraySchema.safeParse(mostHappeningData)
   if (!mostHappeningResult.success) {
-    console.warn('[Validation Warning] Home most happening malformed:', mostHappeningResult.error.format())
+    console.warn('[Validation Warning] Home most happening malformed:', z.formatError(mostHappeningResult.error))
   }
 
   const recentReleasesResult = AlbumArraySchema.safeParse(recentReleasesData)
   if (!recentReleasesResult.success) {
-    console.warn('[Validation Warning] Home recent releases malformed:', recentReleasesResult.error.format())
+    console.warn('[Validation Warning] Home recent releases malformed:', z.formatError(recentReleasesResult.error))
   }
 
   const isHealthy =
@@ -232,9 +204,9 @@ export const searchReleases = async (query, options = {}) => {
 
   const limit = Number.isFinite(Number(options.limit)) ? Math.max(1, Math.round(Number(options.limit))) : 12
   const offset = Number.isFinite(Number(options.offset)) ? Math.max(0, Math.round(Number(options.offset))) : 0
-  const cacheKey = `musico:search:${SEARCH_CACHE_VERSION}:${trimmed.toLowerCase()}:${limit}:${offset}`
+  const cacheKey = `${SEARCH_CACHE_PREFIX}${trimmed.toLowerCase()}:${limit}:${offset}`
   const cached = storage.get(cacheKey)
-  if (cached && isFresh(cached.timestamp, CACHE_WINDOW)) {
+  if (cached?.data?.length && isFresh(cached.timestamp, CACHE_WINDOW)) {
     return {
       data: cached.data,
       correctedQuery: cached.correctedQuery ?? null,
@@ -257,10 +229,10 @@ export const searchReleases = async (query, options = {}) => {
   
   const result = AlbumArraySchema.safeParse(data)
   if (!result.success) {
-    console.warn('[Validation Warning] Search results malformed:', result.error.format())
+    console.warn('[Validation Warning] Search results malformed:', z.formatError(result.error))
   }
 
-  storage.set(cacheKey, { data, correctedQuery, hasMore, nextOffset, total, timestamp: Date.now() })
+  if (data.length) storage.set(cacheKey, { data, correctedQuery, hasMore, nextOffset, total, timestamp: Date.now() })
   return { data, correctedQuery, hasMore, nextOffset, total }
 }
 
@@ -270,7 +242,7 @@ export const getReleaseDetails = async (releaseId) => {
   return validatedRequest({ url: `/api/releases/${releaseId}` }, AlbumSchema)
 }
 
-const StreamingLinksSchema = z.object({ links: z.record(z.string(), z.string().url()) })
+const StreamingLinksSchema = z.object({ links: z.record(z.string(), z.url()) })
 
 // Direct album pages on Spotify, Apple Music, YouTube Music and Amazon Music, for the platforms MusicBrainz lists.
 export const getStreamingLinks = async (artist, album) => {

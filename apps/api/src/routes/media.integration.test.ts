@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 
 // A separate process keeps the Neon adapter and authentication stubs out of other API tests.
-test.skipIf(!process.env.TEST_DATABASE_URL)('media reservations, review saves, cleanup and the shared cache work against real PostgreSQL', async () => {
+test.skipIf(!process.env.TEST_DATABASE_URL)('media reservations, review saves, cleanup, chart rollover and the shared cache work against real PostgreSQL', async () => {
   const script = String.raw`
     import assert from 'node:assert/strict'
     import { readdir } from 'node:fs/promises'
@@ -281,6 +281,46 @@ test.skipIf(!process.env.TEST_DATABASE_URL)('media reservations, review saves, c
 
       await pool.unsafe('drop table review_media')
       assert.equal((await save('text', [])).status, 200)
+      // Replay consecutive Billboard issues through the same Neon transaction adapter as production.
+      let titles = ['Leader', 'Dropped', 'Returning']
+      const charts = await import('./src/services/charts.ts')
+      const discogs = await import('./src/services/discogs.ts')
+      mock.module('./src/services/charts.ts', () => ({
+        ...charts,
+        fetchBillboard200Albums: async () => titles.map((name, i) => ({ name, artist: 'Artist', rank: i + 1 })),
+      }))
+      mock.module('./src/services/discogs.ts', () => ({
+        ...discogs,
+        getStoredSearchResults: async () => new Map(),
+        findHomepageMasters: async (artist, name) => name === 'Missing' ? [] : [{ id: name, name, artists: [artist] }],
+        getReleaseDetails: async () => null,
+      }))
+      const { refreshStoredTrendingAlbums, loadStoredFeaturedSection } = await import('./src/services/trending.ts')
+      const refresh = () => refreshStoredTrendingAlbums('featured')
+      const stored = async () => (await pool.unsafe('select mode, "albumId", rank from stored_trending_album order by mode, rank')).map(
+        row => [row.mode, row.albumId, row.rank])
+      await refresh()
+      await pool.unsafe('insert into stored_trending_album (mode, "albumId", rank, name, artists, "firstSeenAt", "lastSeenAt", "createdAt", "updatedAt") ' +
+        "values ('recent-popular', 'Dropped', 0, 'Dropped', '[]', now(), now(), now(), now()), " +
+        "('featured', 'Historical', 8, 'Historical', '[]', now() - interval '2 weeks', now() - interval '2 weeks', now(), now())")
+      const before = await stored()
+      titles = ['Leader', 'Returning', 'Missing', 'Debut']
+      // Force cleanup to fail after the upsert. Neither the debut nor the new rank should leak through.
+      await pool.unsafe('create table pinned (mode text, id text, foreign key (mode, id) references stored_trending_album(mode, "albumId"))')
+      await pool.unsafe("insert into pinned values ('featured', 'Dropped')")
+      await assert.rejects(refresh)
+      assert.deepEqual(await stored(), before)
+      await pool.unsafe('drop table pinned')
+      await refresh()
+      const expected = [['featured', 'Leader', 0], ['featured', 'Returning', 1], ['featured', 'Debut', 3], ['recent-popular', 'Dropped', 0]]
+      assert.deepEqual(await stored(), expected)
+      assert.deepEqual((await loadStoredFeaturedSection('featured', 24)).map(a => [a.id, a.chartRank]),
+        [['Leader', 1], ['Returning', 2], ['Debut', 4]])
+      await refresh()
+      titles = []
+      await assert.rejects(refresh, /preserving the stored snapshot/)
+      assert.deepEqual(await stored(), expected)
+
       console.log('media concurrency checks passed')
     } finally {
       await pool.close()

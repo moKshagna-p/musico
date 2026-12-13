@@ -1,4 +1,4 @@
-import { Feather } from '@expo/vector-icons'
+import Feather from '@expo/vector-icons/Feather'
 import { BlurView } from 'expo-blur'
 import * as Haptics from 'expo-haptics'
 import { router, usePathname, type Href } from 'expo-router'
@@ -26,7 +26,7 @@ const SPRING = { stiffness: 420, damping: 34 }
 
 // The dock's pages are mounted tabs ((tabs)/_layout.tsx). From a tab, navigate() just switches tabs; from a page
 // pushed above them it would push another copy of the tabs, so it pops back down to them instead.
-export const navigateTo = (href: Href, fromTab: boolean) => (fromTab || !TABS.includes(String(href)) ? router.navigate(href) : router.dismissTo(href))
+const navigateTo = (href: Href, fromTab: boolean) => (fromTab || !TABS.includes(String(href)) ? router.navigate(href) : router.dismissTo(href))
 
 // The web's floating nav, moved to the bottom for thumbs: a blurred pill with the brand record and a highlight that springs
 // between links (layoutId="dock-active" there). Rendered once above every screen, like the site's header.

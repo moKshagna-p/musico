@@ -1,15 +1,13 @@
 import { memo, useRef } from 'react'
 import { motion } from 'framer-motion'
 import { FaStar } from 'react-icons/fa'
-import { useRatings } from '../../hooks/useRatings.js'
-import { formatReleaseDate } from '../../utils/helpers.js'
+import { formatReleaseDate, getCommunityStats } from '../../utils/helpers.js'
 import { morph } from '../../utils/morph.js'
 import VinylSleeve from '../ui/VinylSleeve.jsx'
 
 const MotionArticle = motion.article
 
 const AlbumCard = ({ album, onSelect }) => {
-  const { getCommunityStats } = useRatings()
   const community = getCommunityStats(album)
   const genres = Array.isArray(album.genres) ? album.genres.filter(Boolean) : []
   const meta = [formatReleaseDate(album.releaseDate, album.releaseYear), genres[0]].filter(Boolean).join(', ')

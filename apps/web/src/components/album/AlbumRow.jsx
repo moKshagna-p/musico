@@ -82,9 +82,9 @@ const AlbumRow = ({ title, note, albums = [], loading, error, onSelect, ranked =
                     <div className="flex items-start [container-type:inline-size]">
                       <span
                         aria-hidden="true"
-                        className={`pointer-events-none w-[30%] shrink-0 select-none text-right font-display ${index < 9 ? 'text-[60cqw]' : 'text-[40cqw]'} font-black leading-[0.8] tracking-[-0.09em] text-black [-webkit-text-stroke:2px_rgba(238,234,227,0.4)]`}
+                        className={`pointer-events-none w-[30%] shrink-0 select-none text-right font-display ${(album.chartRank ?? index + 1) < 10 ? 'text-[60cqw]' : 'text-[40cqw]'} font-black leading-[0.8] tracking-[-0.09em] text-black [-webkit-text-stroke:2px_rgba(238,234,227,0.4)]`}
                       >
-                        {index + 1}
+                        {album.chartRank ?? index + 1}
                       </span>
                       <div className="relative -ml-[3%] min-w-0 flex-1">
                         <AlbumCard album={album} onSelect={onSelect} />
