@@ -1,5 +1,5 @@
 import axios from 'axios'
-import { z } from 'zod'
+import { z } from 'zod/mini'
 import { API_BASE_URL } from './authClient.js'
 
 const api = axios.create({
@@ -28,7 +28,7 @@ export const validatedRequest = async (config, schema) => {
   if (schema) {
     const result = schema.safeParse(data)
     if (!result.success) {
-      console.error('[API Validation Error]:', result.error.format())
+      console.error('[API Validation Error]:', z.formatError(result.error))
     }
   }
   
@@ -39,11 +39,11 @@ export const AlbumSchema = z.object({
   id: z.string(),
   name: z.string(),
   artists: z.array(z.string()),
-  cover: z.string().optional().nullable(),
-  releaseYear: z.number().optional().nullable(),
-  genres: z.array(z.string()).optional(),
-  communityRating: z.number().optional(),
-  reviewCount: z.number().optional(),
+  cover: z.nullish(z.string()),
+  releaseYear: z.nullish(z.number()),
+  genres: z.optional(z.array(z.string())),
+  communityRating: z.optional(z.number()),
+  reviewCount: z.optional(z.number()),
 })
 
 export default api

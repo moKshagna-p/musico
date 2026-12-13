@@ -42,19 +42,25 @@ const lazyPage = (load) => {
   return Page
 }
 
-const Discover = lazyPage(() => import('./pages/Discover.jsx'))
-const SearchResults = lazyPage(() => import('./pages/SearchResults.jsx'))
-const Profile = lazyPage(() => import('./pages/Profile.jsx'))
-const ProfileHistory = lazyPage(() => import('./pages/ProfileHistory.jsx'))
+const Discover = lazy(() => import('./pages/Discover.jsx'))
+const SearchResults = lazy(() => import('./pages/SearchResults.jsx'))
+const Profile = lazy(() => import('./pages/Profile.jsx'))
+const ProfileHistory = lazy(() => import('./pages/ProfileHistory.jsx'))
 const UserProfile = lazyPage(() => import('./pages/UserProfile.jsx'))
-const Feed = lazyPage(() => import('./pages/Feed.jsx'))
+const Feed = lazy(() => import('./pages/Feed.jsx'))
 const PublicList = lazyPage(() => import('./pages/PublicList.jsx'))
-const Auth = lazyPage(() => import('./pages/Auth.jsx'))
+const Auth = lazy(() => import('./pages/Auth.jsx'))
 const AlbumDetails = lazyPage(() => import('./pages/AlbumDetails.jsx'))
-const NotFound = lazyPage(() => import('./pages/NotFound.jsx'))
-const AdminDashboard = lazyPage(() => import('./pages/AdminDashboard.jsx'))
-// Pages a visitor moves between, fetched once the first page has settled. Auth, admin and 404 load on demand.
-const IDLE_PRELOADS = [AlbumDetails, PublicList, UserProfile, Profile, Feed, Discover, SearchResults, ProfileHistory]
+const NotFound = lazy(() => import('./pages/NotFound.jsx'))
+const AdminDashboard = lazy(() => import('./pages/AdminDashboard.jsx'))
+
+// These links carry data for the next page. Warm just the code they need for a seamless transition.
+const preloadLinkedPages = () => {
+  if (navigator.connection?.saveData) return
+  if (document.querySelector('main [data-album-card], main a[href^="/album/"]')) AlbumDetails.preload().catch(() => {})
+  if (document.querySelector('main a[href^="/lists/"]')) PublicList.preload().catch(() => {})
+  if (document.querySelector('main a[href^="/profile/"]:not([href="/profile/history"])')) UserProfile.preload().catch(() => {})
+}
 
 const INACTIVITY_TIMEOUT_MS = 20 * 60 * 1000
 const LAST_ACTIVITY_KEY = 'musico:last-activity-at'
@@ -149,9 +155,9 @@ const App = () => {
   }, [isPending, user])
 
   useEffect(() => {
-    const timer = setTimeout(() => IDLE_PRELOADS.forEach((page) => page.preload().catch(() => {})), 2000)
+    const timer = setTimeout(preloadLinkedPages, 2000)
     return () => clearTimeout(timer)
-  }, [])
+  }, [location.pathname])
 
   // Back and forward return to where you were on that page; anything else starts at the top. A layout effect, so
   // the page is already in place when a cover morph (utils/morph.js) snapshots it.

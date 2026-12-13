@@ -1,7 +1,4 @@
 import { Elysia } from 'elysia'
-import { desc, eq, ilike, or } from 'drizzle-orm'
-import { db } from '../core/db'
-import { user, userProfile } from '../core/schema'
 import { searchReleases } from '../services/discogs'
 import { recordSearchQuery } from '../services/searchSignals'
 import { attachMusicoCommunityStats } from '../core/utils'

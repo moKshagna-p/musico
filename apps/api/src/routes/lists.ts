@@ -1,5 +1,5 @@
 import { Elysia } from 'elysia'
-import { and, desc, eq, sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { db } from '../core/db'
 import {
   user,

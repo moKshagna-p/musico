@@ -54,7 +54,7 @@ export const VinylDisc = ({ size, color = colors.vinyl }: { size: number; color?
 )
 
 // The center label: the record's real label photo when there is one, else its cover. Spins at 9s a turn like the web.
-export const VinylLabel = ({ size, src, spin = false, rotation }: { size: number; src?: string | null; spin?: boolean; rotation?: SharedValue<number> }) => {
+const VinylLabel = ({ size, src, spin = false, rotation }: { size: number; src?: string | null; spin?: boolean; rotation?: SharedValue<number> }) => {
   const turn = useSharedValue(0)
   useEffect(() => {
     if (!spin) return

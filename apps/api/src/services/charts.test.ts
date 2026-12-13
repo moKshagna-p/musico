@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 
-import { parseBillboard200Albums } from './charts'
+import { fetchRecentAppleAlbums, parseBillboard200Albums } from './charts'
 
 const savedChart = await Bun.file(new URL('./fixtures/billboard-200.html', import.meta.url)).text()
 
@@ -60,4 +60,23 @@ test('entities decode once, so an escaped entity stays as text', () => {
   expect(parseBillboard200Albums(row(1, 'Love &amp;lt;3', 'Simon &amp; Garfunkel', 1))).toEqual([
     { rank: 1, name: 'Love &lt;3', artist: 'Simon & Garfunkel' },
   ])
+})
+
+test('recent discovery requires a released album from the last four weeks', async () => {
+  const original = globalThis.fetch
+  const item = { kind: 'albums', artistName: 'Artist', name: 'Album', releaseDate: '2026-12-04' }
+  globalThis.fetch = async () => Response.json({ feed: { results: [
+    { ...item, releaseDate: '2026-12-13' },
+    { ...item, releaseDate: '2026-10-01' },
+    { ...item, releaseDate: 'unknown' },
+    { ...item, kind: 'songs' },
+    item,
+  ] } })
+  try {
+    expect(await fetchRecentAppleAlbums(Date.parse('2026-12-12'))).toEqual([
+      { artist: 'Artist', name: 'Album', releaseDate: '2026-12-04' },
+    ])
+  } finally {
+    globalThis.fetch = original
+  }
 })

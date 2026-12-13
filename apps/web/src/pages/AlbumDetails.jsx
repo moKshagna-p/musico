@@ -23,6 +23,7 @@ import {
   formatLargeNumber,
   formatReleaseDate,
   generateStreamingLinks,
+  getCommunityStats,
   inferAlbumGenres,
 } from '../utils/helpers.js'
 
@@ -43,7 +44,7 @@ const AlbumDetails = () => {
     getListsContainingAlbum,
     isAlbumInListenLater,
   } = useLists()
-  const { rateAlbum, getUserRating, getCommunityStats } = useRatings()
+  const { rateAlbum, getUserRating } = useRatings()
   const isSignedIn = Boolean(user?.id)
 
   const [newListName, setNewListName] = useState('')
@@ -80,7 +81,7 @@ const AlbumDetails = () => {
   const streamingLinks = useMemo(() => ({ ...generateStreamingLinks(album), ...directLinks }), [album, directLinks])
   const albumGenres = useMemo(() => inferAlbumGenres(album), [album])
   const userRating = getUserRating(album?.id ?? '')
-  const community = album ? getCommunityStats(album) : { average: 0, total: 0 }
+  const community = getCommunityStats(album)
   const albumSummary = useMemo(
     () => ({
       id: album?.id,

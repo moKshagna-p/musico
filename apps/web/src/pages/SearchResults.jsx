@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useCallback, useRef } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useInfiniteQuery } from '@tanstack/react-query'
 
@@ -40,6 +40,10 @@ const SearchResults = () => {
   })
   const albums = data?.pages.flatMap((page) => page.data) ?? []
   const correctedQuery = data?.pages[0]?.correctedQuery ?? null
+
+  const handleAlbumSelect = useCallback((id, album) => {
+    navigate(`/album/${id}`, { state: { from: '/search', query, album } })
+  }, [navigate, query])
 
   const logSearch = (value) => {
     const trimmed = value?.trim() ?? ''
@@ -97,7 +101,7 @@ const SearchResults = () => {
               loading={isPending}
               error={data ? null : error?.message}
               correctedQuery={correctedQuery}
-              onSelect={(id, album) => navigate(`/album/${id}`, { state: { from: '/search', query, album } })}
+              onSelect={handleAlbumSelect}
             />
             {isFetchNextPageError && (
               <p role="alert" className="mt-4 text-center text-sm text-red-300">

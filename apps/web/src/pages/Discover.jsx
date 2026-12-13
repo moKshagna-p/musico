@@ -1,3 +1,4 @@
+import { useCallback } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 
@@ -33,9 +34,9 @@ const Discover = () => {
     }
   }
 
-  const handleAlbumSelect = (id, album) => {
+  const handleAlbumSelect = useCallback((id, album) => {
     navigate(`/album/${id}`, { state: { from: '/discover', query: '', album } })
-  }
+  }, [navigate])
 
   return (
     <PageTransition>

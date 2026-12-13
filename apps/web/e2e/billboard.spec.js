@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 
-import { installApiMocks } from './support/mockApi'
+import { albumCatalog, installApiMocks } from './support/mockApi'
 
 test('hero video follows the phone breakpoint in both directions', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' })
@@ -42,4 +42,17 @@ test('hero video uses hls.js where MediaSource exists, even if native HLS is cla
   await page.goto('/album/m:1001')
   await playlist
   await expect(page.locator('section video')).toHaveAttribute('src', /^blob:/)
+})
+
+test('the homepage preserves missing chart positions in the hero and ranked row', async ({ page }) => {
+  await installApiMocks(page)
+  await page.route('**/api/home?*', (route) => route.fulfill({ json: {
+    mostHappening: { data: [{ ...albumCatalog[0], chartRank: 2 }, { ...albumCatalog[1], chartRank: 10 }] },
+    recentReleases: { data: [albumCatalog[0]] },
+  } }))
+  await page.goto('/')
+  await expect(page.getByText(/No. 2 on this week.s chart/)).toBeVisible()
+  const row = page.locator('section').filter({ hasText: 'Most Happening Right Now' })
+  await expect(row.getByText('2', { exact: true })).toBeVisible()
+  await expect(row.getByText('10', { exact: true })).toBeVisible()
 })

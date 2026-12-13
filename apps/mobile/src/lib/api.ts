@@ -9,7 +9,7 @@ import { inkLogoPng } from './logo'
 
 // The web app's origin proxies /api/* to the API (Vercel rewrite), so the app talks to the same place the site does.
 // Local API: EXPO_PUBLIC_API_URL=http://10.0.2.2:4000 (Android emulator) or http://<your LAN IP>:4000 (a phone).
-export const API_BASE_URL = (process.env.EXPO_PUBLIC_API_URL ?? 'https://musico-web.vercel.app').replace(/\/$/, '')
+const API_BASE_URL = (process.env.EXPO_PUBLIC_API_URL ?? 'https://musico-web.vercel.app').replace(/\/$/, '')
 
 export const authClient = createAuthClient({
   baseURL: API_BASE_URL,
@@ -17,7 +17,7 @@ export const authClient = createAuthClient({
   plugins: [expoClient({ scheme: 'musico', storagePrefix: 'musico', storage: SecureStore })],
 })
 
-export class ApiError extends Error {
+class ApiError extends Error {
   status: number
   constructor(message: string, status: number) {
     super(message)
@@ -53,6 +53,7 @@ export const api = async <T = any>(path: string, { method = 'GET', params, body,
 }
 
 export type Album = {
+  chartRank?: number
   id: string
   name: string
   artists: string[]
@@ -66,8 +67,7 @@ export type Album = {
   tracks?: { id?: string; track_number?: number; name: string; duration_ms?: number }[]
 }
 
-
-export const getHomeSections = async () => {
+const getHomeSections = async () => {
   const response = await api('/api/home', { params: { happeningLimit: 24, recentLimit: 24 } })
   return {
     mostHappening: (response?.mostHappening?.data ?? []) as Album[],
@@ -75,6 +75,8 @@ export const getHomeSections = async () => {
     error: (response?.mostHappening?.error ?? response?.recentReleases?.error ?? null) as string | null,
   }
 }
+
+export const homeSectionsQuery = { queryKey: ['home-sections'], queryFn: getHomeSections }
 
 export const getRecentPopular = async () =>
   ((await api('/api/featured', { params: { limit: 24, mode: 'recent-popular' } }))?.data ?? []) as Album[]
@@ -103,7 +105,6 @@ export const getArtistImage = async (name: string): Promise<ArtistArt | null> =>
 // The logo repainted for dark heroes, as a data URL (lib/logo.ts).
 export const getArtistLogo = async (name: string): Promise<string | null> => {
   const clean = cleanArtistName(name)
-  if (!(await api('/api/artist-logo', { params: { name: clean } }))?.logo) return null
   const response = await fetch(`${API_BASE_URL}/api/artist-logo/image?name=${encodeURIComponent(clean)}`)
   return response.ok ? inkLogoPng(new Uint8Array(await response.arrayBuffer())) : null
 }

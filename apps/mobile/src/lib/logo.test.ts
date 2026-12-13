@@ -21,3 +21,9 @@ test('keeps an all-dark logo as a paper silhouette', () => {
 test('returns null for files that are not PNGs', () => {
   expect(inkLogoPng(new Uint8Array([0xff, 0xd8, 0xff]))).toBeNull()
 })
+
+test('repaints RGBA logos without losing partially transparent edges', () => {
+  const data = new Uint8Array([255, 255, 255, 255, 255, 255, 255, 71, 0, 0, 0, 128])
+  const png = encode({ width: 3, height: 1, data, channels: 4, depth: 8 })
+  expect(Array.from(fromDataUrl(inkLogoPng(png)!).data)).toEqual([238, 234, 227, 255, 238, 234, 227, 71, 238, 234, 227, 0])
+})

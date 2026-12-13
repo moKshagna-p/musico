@@ -18,7 +18,6 @@ export const fonts = {
   medium: 'SchibstedGrotesk_500Medium',
   semibold: 'SchibstedGrotesk_600SemiBold',
   bold: 'SchibstedGrotesk_700Bold',
-  black: 'SchibstedGrotesk_900Black',
 }
 
 // The web's .font-display: heavy and tight, like a record-store poster (-0.035em).

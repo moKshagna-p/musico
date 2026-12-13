@@ -1,5 +1,14 @@
 import { inferGenresFromSeed } from '../services/ratingsService.js'
 
+export const getCommunityStats = (album) => {
+  const average = Number(album?.communityRating)
+  const total = Number(album?.reviewCount)
+  return {
+    average: Number.isFinite(average) ? average : 0,
+    total: Number.isFinite(total) ? total : 0,
+  }
+}
+
 export const formatDuration = (ms) => {
   if (!ms || ms === 0) return '–'
   const minutes = Math.floor(ms / 60000)
