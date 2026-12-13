@@ -102,3 +102,26 @@ test('only new release shelves supply candidates and catalog dates set the order
     globalThis.fetch = original
   }
 })
+
+test('reads both release shelves from a saved Apple Music page and skips Coming Soon', async () => {
+  const page = await Bun.file(new URL('./fixtures/apple-music-new.html', import.meta.url)).text()
+  const original = globalThis.fetch
+  const requests = []
+  globalThis.fetch = async (url) => {
+    requests.push(String(url))
+    if (requests.length === 1) return new Response(page)
+    return Response.json({ results: [
+      { collectionType: 'Album', collectionId: 6842594048, artistName: 'Don Toliver', collectionName: 'NITROUS', releaseDate: '2026-12-04T08:00:00Z' },
+      { collectionType: 'Album', collectionId: 6844984231, artistName: 'Justice', collectionName: 'Grand Theft Auto VI: Original Score', releaseDate: '2026-12-11T08:00:00Z' },
+    ] })
+  }
+  try {
+    expect(await fetchRecentAppleAlbums(Date.parse('2026-12-13'))).toEqual([
+      { artist: 'Justice', name: 'Grand Theft Auto VI: Original Score', releaseDate: '2026-12-11' },
+      { artist: 'Don Toliver', name: 'NITROUS', releaseDate: '2026-12-04' },
+    ])
+    expect(new URL(requests[1]).searchParams.get('id')).toBe('6844984231,6842594048')
+  } finally {
+    globalThis.fetch = original
+  }
+})

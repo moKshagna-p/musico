@@ -165,14 +165,18 @@ const selectRecentReleaseSnapshot = async (limit: number) => {
   ])
   if (!albums.length) return []
 
+  // Several Apple editions can resolve to one Discogs master. Keep its newest catalog date.
+  const dates = new Map<string, string>()
+  const pending = []
+  for (const album of albums) {
+    const existing = pickBestDiscogsMatch(previous, album)
+    if (!existing) pending.push(album)
+    else if (album.releaseDate > (dates.get(existing.id) ?? '')) dates.set(existing.id, album.releaseDate)
+  }
+  const reused = previous.map(album => ({ ...album, releaseDate: dates.get(album.id) ?? album.releaseDate }))
+
   // Always try the newest titles first. Rotate the remaining slots every scheduled run
   // so unresolved titles cannot exhaust the Worker budget indefinitely.
-  const pending = albums.filter(album => {
-    const existing = pickBestDiscogsMatch(previous, album)
-    if (!existing) return true
-    existing.releaseDate = album.releaseDate
-    return false
-  })
   const priority = pending.slice(0, 4)
   const rest = pending.slice(4)
   const slots = RECENT_LOOKUPS - priority.length
@@ -190,7 +194,7 @@ const selectRecentReleaseSnapshot = async (limit: number) => {
     }
   }
   if (failures && failures === candidates.length) throw new Error('All recent album lookups failed')
-  return recentByDate([...matches, ...previous], limit, now)
+  return recentByDate([...matches, ...reused], limit, now)
 }
 
 // Filter the entire input under the lock, including new albums that would bypass ON CONFLICT.

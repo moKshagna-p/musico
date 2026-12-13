@@ -132,6 +132,11 @@ const runRefreshScenario = async (scenario: string) => {
     }, fetchRecentAppleAlbums: async () => {
       if (scenario === 'feed-down') throw new Error('offline')
       if (scenario === 'empty') return []
+      if (scenario === 'stored') return [
+        { artist: 'Artist', name: 'Yesterday', releaseDate: '2026-12-12' },
+        { artist: 'Recent Artist', name: 'Brand New', releaseDate: '2026-12-04' },
+        { artist: 'Artist', name: 'Yesterday', releaseDate: '2026-12-01' },
+      ]
       const names = scenario === 'dated' ? ['Older', 'Newest', 'Wrong year', 'Newest']
         : scenario === 'many' ? Array.from({ length: 40 }, (_, i) => 'Title ' + i) : ['Brand New']
       return names.map(name => ({ artist: 'Recent Artist', name, releaseDate: name === 'Newest' ? '2026-12-12' : '2026-12-04' }))
@@ -139,7 +144,7 @@ const runRefreshScenario = async (scenario: string) => {
     mock.module('./src/services/discogs.ts', () => ({
       getStoredSearchResults: async (queries) => {
         if (scenario === 'cache-read-failure') throw new Error('cache read unavailable')
-        return new Map(queries.map((query) => [query, ['empty', 'billboard-unmatched'].includes(scenario)
+        return new Map(queries.map((query) => [query, ['empty', 'billboard-unmatched', 'stored'].includes(scenario)
           ? [] : [{ ...candidates[0], releaseYear: new Date().getFullYear() }]]))
       },
       findHomepageMasters: async (artist, title) => {
@@ -150,18 +155,9 @@ const runRefreshScenario = async (scenario: string) => {
             popularity: title === 'Older' ? 10000 : 1, releaseYear: title === 'Wrong year' ? 2000 : 2026 }]
         }
         lookups.push([artist, title])
-        if (scenario === 'stored' && sql.includes('select max(') && params[0] === 'recent-popular') {
-        return { rows: [
-          ['recent-popular', 'r:1', 0, 'Year only', ['Artist'], null, 2026],
-          ['recent-popular', 'r:2', 1, 'Expired', ['Artist'], '2026-11-14', 2026],
-          ['recent-popular', 'r:3', 2, 'Still recent', ['Artist'], '2026-11-15', 2026],
-          ['recent-popular', 'r:4', 3, 'Yesterday', ['Artist'], '2026-12-11', 2026],
-          ['recent-popular', 'r:5', 4, 'Tomorrow', ['Artist'], '2026-12-13', 2026],
-        ] }
-      }
-      if (scenario === 'rollover' && title === 'New') return [{ ...candidates[0], id: 'm:new', name: title }]
+        if (scenario === 'rollover' && title === 'New') return [{ ...candidates[0], id: 'm:new', name: title }]
         if (scenario === 'cold-chart') return [{ ...candidates[0], id: 'm:' + title, name: title }]
-        if (scenario === 'cache-read-failure') return [candidates[0]]
+        if (scenario === 'cache-read-failure' || scenario === 'stored') return [candidates[0]]
         return []
       },
       searchReleases: async () => { searchCalls++; return { data: [] } },
@@ -227,8 +223,12 @@ test('recent albums sort by verified date, deduplicate and reject mismatched yea
 })
 
 test('only still-valid stored releases survive a partial refresh, in date order', async () => {
-  const { result } = await runRefreshScenario('stored')
-  expect(result.recentReleases.data.map(r => r.id)).toEqual(['r:4', 'm:Brand New', 'r:3'])
+  const { result, recentLookups, lookups } = await runRefreshScenario('stored')
+  expect(result.recentReleases.data.map(r => [r.id, r.releaseDate])).toEqual([
+    ['r:4', '2026-12-12'], ['m:Brand New', '2026-12-04'], ['r:3', '2026-11-15'],
+  ])
+  expect(recentLookups).toBe(1)
+  expect(lookups).toEqual([['Artist', 'First']])
 })
 
 test('a feed outage leaves the recent snapshot untouched and reports the failure', async () => {
