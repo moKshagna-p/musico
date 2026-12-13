@@ -3,7 +3,7 @@ import { expect, test } from 'bun:test'
 const {
   buildSmartSearchResults,
   fetchRecentReleaseCandidatesFromDiscogs,
-  findHomepageMasters,
+  findHomepageAlbums,
   isDiscogsCacheFresh,
   matchesSearchCacheQuery,
   normalizeSearchValue,
@@ -216,7 +216,7 @@ test('targeted homepage lookup uses one request even on throttling', async () =>
     return new Response('', { status: 429 })
   }
   try {
-    await expect(findHomepageMasters('Artist', 'Album')).rejects.toThrow('429')
+    await expect(findHomepageAlbums('Artist', 'Album')).rejects.toThrow('429')
     expect(urls).toHaveLength(1)
     expect(urls[0].searchParams.get('type')).toBe('master')
     expect(urls[0].searchParams.get('artist')).toBe('Artist')
@@ -276,4 +276,28 @@ test('search refreshes an expired artist catalog, keeps stale data on outages an
     ['Octane', 0, 0], ['Octane', 1, 0], ['Octane', 2, 0], ['Nitrous', 4, 1],
     ['Nitrous', 'Don Toliver Nitrous'], ['Nitrous', 'Don Toliver Nitrous'], [null, null],
   ])
+})
+
+test('dated discovery finds standalone releases without treating reissues as new albums', async () => {
+  const original = globalThis.fetch
+  const calls = []
+  const album = { title: 'Artist - Album', format: ['File', 'Album'], year: '2026' }
+  globalThis.fetch = async input => {
+    calls.push(new URL(String(input)))
+    return Response.json({ results: [
+      { ...album, type: 'release', id: 42, master_id: 0 },
+      { ...album, type: 'release', id: 43, master_id: 21 },
+      { ...album, type: 'master', id: 44 },
+      { ...album, type: 'artist', id: 45 },
+    ] })
+  }
+  try {
+    const matches = await findHomepageAlbums('Artist', 'Album', 2026)
+    expect(matches.map(album => album.id)).toEqual(['m:44', 'r:42'])
+    expect(calls).toHaveLength(1)
+    expect(calls[0].searchParams.get('year')).toBe('2026')
+    expect(calls[0].searchParams.has('type')).toBe(false)
+  } finally {
+    globalThis.fetch = original
+  }
 })

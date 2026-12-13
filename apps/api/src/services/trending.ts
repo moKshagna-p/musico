@@ -6,7 +6,7 @@ import { normalizeName } from './artistImages'
 import { fetchBillboard200Albums, fetchRecentAppleAlbums, isRecentReleaseDate, type ChartAlbum } from './charts'
 import { db } from '../core/db'
 import {
-  findHomepageMasters,
+  findHomepageAlbums,
   getReleaseDetails,
   getStoredSearchResults,
 } from './discogs'
@@ -92,7 +92,8 @@ const pickBestDiscogsMatch = (results: ReleaseSummary[], target: AlbumTarget) =>
 }
 
 const lookupAlbum = async (target: AlbumTarget) => {
-  const results = await findHomepageMasters(catalogArtist(target.artist), catalogTitle(target.name))
+  const year = target.releaseDate ? Number(target.releaseDate.slice(0, 4)) : undefined
+  const results = await findHomepageAlbums(catalogArtist(target.artist), catalogTitle(target.name), year)
   return pickBestDiscogsMatch(results, target)
 }
 
@@ -157,12 +158,10 @@ const recentByDate = (albums: ReleaseSummary[], limit: number, now = Date.now())
   return [...unique.values()]
 }
 
-const selectRecentReleaseSnapshot = async (limit: number) => {
+const selectRecentReleaseSnapshot = async (limit: number, fill: boolean) => {
   const now = Date.now()
-  const [albums, previous] = await Promise.all([
-    fetchRecentAppleAlbums(now),
-    loadStoredFeaturedSection('recent-popular', MAX_LIMIT),
-  ])
+  const previous = await loadStoredFeaturedSection('recent-popular', MAX_LIMIT)
+  const albums = await fetchRecentAppleAlbums(now, fill || previous.length < limit)
   if (!albums.length) return []
 
   // Several Apple editions can resolve to one Discogs master. Keep its newest catalog date.
@@ -181,10 +180,15 @@ const selectRecentReleaseSnapshot = async (limit: number) => {
   const rest = pending.slice(4)
   const slots = RECENT_LOOKUPS - priority.length
   const start = rest.length ? (Math.floor(now / (6 * 3600000)) * slots) % rest.length : 0
-  const candidates = [...priority, ...rest.slice(start), ...rest.slice(0, start)].slice(0, RECENT_LOOKUPS)
+  // Only the standalone Bun refresh can scan beyond the Worker subrequest budget.
+  const candidates = fill ? pending : [...priority, ...rest.slice(start), ...rest.slice(0, start)].slice(0, RECENT_LOOKUPS)
   const matches: ReleaseSummary[] = []
   let failures = 0
   for (const album of candidates) {
+    if (fill && matches.length + reused.length >= limit) {
+      const full = recentByDate([...matches, ...reused], limit, now)
+      if (full.length === limit && full[limit - 1].releaseDate! >= album.releaseDate) break
+    }
     try {
       const match = await lookupAlbum(album)
       if (match) matches.push({ ...match, releaseDate: album.releaseDate })
@@ -348,7 +352,7 @@ const loadStoredSnapshot = async (mode: StoredMode, limit: number) => {
   }
 }
 
-export const refreshStoredTrendingAlbums = async (mode: StoredMode = DEFAULT_MODE, limit = 24, prewarm = true) => {
+export const refreshStoredTrendingAlbums = async (mode: StoredMode = DEFAULT_MODE, limit = 24, options: { prewarm?: boolean; fill?: boolean } = {}) => {
   const existing = storedRefreshInFlight.get(mode)
   if (existing) return existing
 
@@ -360,9 +364,9 @@ export const refreshStoredTrendingAlbums = async (mode: StoredMode = DEFAULT_MOD
       : undefined
     const snapshot = mode === 'featured'
       ? await getMostHappeningAlbums(targetLimit)
-      : await selectRecentReleaseSnapshot(targetLimit)
+      : await selectRecentReleaseSnapshot(targetLimit, options.fill === true)
     const result = await upsertStoredSnapshot(mode, snapshot, startedAt)
-    if (result.insertedOrUpdated && prewarm && (mode === 'featured' || !env.HOMEPAGE_REFRESH_MINIMAL)) {
+    if (result.insertedOrUpdated && options.prewarm !== false && (mode === 'featured' || !env.HOMEPAGE_REFRESH_MINIMAL)) {
       void prewarmReleaseDetails(result.data).catch(() => {
         // Ignore detail prewarm failures so snapshot refresh still succeeds.
       })
@@ -382,10 +386,10 @@ export const refreshStoredHomeAlbums = async (params?: { happeningLimit?: number
   const recentLimit = clampLimit(params?.recentLimit ?? defaultLimit, defaultLimit)
 
   // Attempt both sections, even when one provider or database operation fails.
-  const mostHappening = await refreshStoredTrendingAlbums('featured', happeningLimit, false)
+  const mostHappening = await refreshStoredTrendingAlbums('featured', happeningLimit, { prewarm: false })
     .then((value) => ({ value, error: null }))
     .catch((error: unknown) => ({ value: null, error }))
-  const recentReleases = await refreshStoredTrendingAlbums('recent-popular', recentLimit, false)
+  const recentReleases = await refreshStoredTrendingAlbums('recent-popular', recentLimit, { prewarm: false })
     .then((value) => ({ value, error: null }))
     .catch((error: unknown) => ({ value: null, error }))
 

@@ -638,7 +638,7 @@ const mapDiscogsSearchResults = (results: any[]): ReleaseSummary[] =>
     })
     .filter(Boolean) as ReleaseSummary[]
 
-const mapDiscogsMasterSearchResults = (results: any[]): ReleaseSummary[] =>
+const mapDiscogsCatalogResults = (results: any[], prefix: 'm' | 'r' = 'm'): ReleaseSummary[] =>
   results
     .map((entry: any) => {
       const id = entry.id
@@ -651,7 +651,7 @@ const mapDiscogsMasterSearchResults = (results: any[]): ReleaseSummary[] =>
         : String(entry.label ?? '').trim()
       const year = Number(entry.year)
       const normalized = normalizeRelease({
-        id: `m:${id}`,
+        id: `${prefix}:${id}`,
         title: entry.title,
         artist: entry.artist,
         year: Number.isFinite(year) && year > 0 ? year : null,
@@ -670,11 +670,18 @@ const mapDiscogsMasterSearchResults = (results: any[]): ReleaseSummary[] =>
 
 // Homepage discovery needs exactly one request per miss, including on provider errors.
 // Omit the album filter here because Billboard also ranks compilations and EPs.
-export const findHomepageMasters = async (artist: string, title: string) => {
+export const findHomepageAlbums = async (artist: string, title: string, year?: number) => {
   const response = await requestDiscogs('/database/search', {
-    type: 'master', artist, release_title: title, per_page: SEARCH_RESULTS_PER_PAGE, page: 1,
+    ...(year ? { year } : { type: 'master' }), artist, release_title: title, per_page: SEARCH_RESULTS_PER_PAGE, page: 1,
   }, { singleAttempt: true })
-  return mapDiscogsMasterSearchResults(response?.results ?? []).filter(isReleasedAlbum)
+  const results = response?.results ?? []
+  if (!year) return mapDiscogsCatalogResults(results).filter(isReleasedAlbum)
+  // New releases can appear before Discogs groups them under a master. Avoid reissues
+  // linked to an older master and preserve the release ID for standalone albums.
+  const masters = results.filter((item: { type: string }) => item.type === 'master')
+  const standalone = results.filter((item: { type: string; master_id?: number }) =>
+    item.type === 'release' && !item.master_id)
+  return [...mapDiscogsCatalogResults(masters), ...mapDiscogsCatalogResults(standalone, 'r')].filter(isReleasedAlbum)
 }
 
 export const normalizeSearchValue = (value = '') =>
@@ -1219,7 +1226,7 @@ const refreshSearchQuery = async (queryHash: string, normalizedQuery: string, so
       ),
     )
 
-    const normalized = mapDiscogsMasterSearchResults([...queryResults, ...artistScopedBatches.flat()])
+    const normalized = mapDiscogsCatalogResults([...queryResults, ...artistScopedBatches.flat()])
     const curated = dedupeReleasedAlbums(normalized).filter((release) => {
       const albumType = (release.albumType ?? '').toLowerCase()
       // Broaden filter to catch things labeled slightly differently but still likely albums

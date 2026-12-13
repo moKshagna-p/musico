@@ -18,7 +18,9 @@ console.log(`Refreshing homepage snapshots: mode=${mode}, featured=${happeningLi
 const startedAt = Date.now()
 
 if (mode === 'featured' || mode === 'recent-popular') {
-  const result = await refreshStoredTrendingAlbums(mode, mode === 'featured' ? happeningLimit : recentLimit)
+  const result = mode === 'featured'
+    ? await refreshStoredTrendingAlbums(mode, happeningLimit)
+    : await refreshStoredTrendingAlbums(mode, recentLimit, { fill: true, prewarm: false })
   console.log(
     JSON.stringify(
       {
