@@ -123,7 +123,7 @@ export const appleArtworkUrl = (ogImage: string, size = 1800) => {
 
 type AppleArt = { wide: ArtistImage | null; portrait: ArtistImage | null }
 
-const readServerData = (html: string) => html.match(/<script[^>]+id=["']serialized-server-data["'][^>]*>([\s\S]*?)<\/script>/i)?.[1]
+export const readAppleServerData = (html: string) => html.match(/<script[^>]+id=["']serialized-server-data["'][^>]*>([\s\S]*?)<\/script>/i)?.[1]
 
 // One search result, e.g. { kind: 'album', title: 'Take Care', artist: 'Drake', ... }.
 type AppleSearchItem = { kind: string; title: string; artist: string; url: string; artwork?: AppleArtwork }
@@ -170,7 +170,7 @@ const fetchApple = async (url: string, fetcher: Fetcher, timeoutMs = REQUEST_TIM
 export const searchAppleMusic = async (term: string, fetcher: Fetcher, timeoutMs = REQUEST_TIMEOUT_MS) => {
   const response = await fetchApple(`https://music.apple.com/us/search?term=${encodeURIComponent(term)}`, fetcher, timeoutMs)
   if (!response.ok) throw Object.assign(new Error(`Apple Music search failed (${response.status})`), { status: response.status })
-  const serialized = readServerData(await response.text())
+  const serialized = readAppleServerData(await response.text())
   if (!serialized) throw new Error('Apple Music search page has no server data')
   return collectSearchItems(JSON.parse(serialized))
 }
@@ -185,7 +185,7 @@ const findOnApple = async (name: string, fetcher: Fetcher): Promise<AppleArt | n
   const html = await pageResponse.text()
 
   let wide: ArtistImage | null = null
-  const serialized = readServerData(html)
+  const serialized = readAppleServerData(html)
   if (serialized) {
     try {
       const editorial = pickEditorialArtwork(JSON.parse(serialized))

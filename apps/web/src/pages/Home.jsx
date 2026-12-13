@@ -106,7 +106,7 @@ const Home = () => {
         />
         <AlbumRow
           title="Recent Releases"
-          note="Fresh pressings from the past few weeks."
+          note="Albums from the last 28 days, newest first."
           albums={recentAlbums}
           loading={loading}
           error={recentError}

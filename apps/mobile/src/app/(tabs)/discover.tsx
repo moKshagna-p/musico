@@ -89,7 +89,7 @@ export default function Discover() {
           </Animated.View>
         ) : (
           <>
-            <SectionHeading title="Recent releases" note="Popular pressings that just landed." />
+            <SectionHeading title="Recent releases" note="Albums from the last 28 days, newest first." />
             {recent.error ? (
               <View style={{ marginTop: 24 }}><EmptyNote dashed={false}>{recent.error.message}</EmptyNote></View>
             ) : (

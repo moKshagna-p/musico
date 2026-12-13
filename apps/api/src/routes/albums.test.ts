@@ -40,6 +40,7 @@ for (const failedMode of [null, 'featured', 'recent-popular']) {
       import { mock } from 'bun:test'
       import { Elysia } from 'elysia'
       const failedMode = ${JSON.stringify(failedMode)}
+      Date.now = () => Date.parse('2026-12-13T23:59:30Z')
       const batches = []
       mock.module('./src/services/trending.ts', () => ({
         loadStoredFeaturedSection: async (mode) => {
@@ -80,7 +81,7 @@ for (const failedMode of [null, 'featured', 'recent-popular']) {
       mostHappening: { data: hydrate(happening), ...(failedMode === 'featured' ? { error: 'Unable to load most happening albums.' } : {}) },
       recentReleases: { data: hydrate(recent), ...(failedMode === 'recent-popular' ? { error: 'Unable to load recent releases.' } : {}) },
     })
-    expect(result.cache).toBe(failedMode ? 'no-store' : 'public, max-age=60, s-maxage=300, stale-while-revalidate=21000')
+    expect(result.cache).toBe(failedMode ? 'no-store' : 'public, max-age=30, s-maxage=30, stale-while-revalidate=0')
   })
 }
 
