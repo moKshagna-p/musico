@@ -57,7 +57,7 @@ const Discover = () => {
         </header>
 
         <section className="space-y-10">
-          <SectionHeading title="Recent releases" note="Popular pressings that just landed." />
+          <SectionHeading title="Recent releases" note="Albums from the last 28 days, newest first." />
           <AlbumGrid albums={albums} loading={recentReleasesQuery.isLoading && !recentReleasesQuery.data} error={error} onSelect={handleAlbumSelect} />
         </section>
       </div>

@@ -19,6 +19,14 @@ const hydrate = async <T extends Hydratable>(releases: T[], options?: Parameters
   return withStats.map((release, index) => ({ ...release, cover: withCovers[index].cover, discLabel: withLabels[index].discLabel }))
 }
 
+// A cached recent release can age out at UTC midnight, even if the refresh job is offline.
+const recentCacheControl = () => {
+  const remaining = Math.floor((86_400_000 - Date.now() % 86_400_000) / 1000)
+  const shared = Math.min(300, remaining)
+  const stale = Math.min(21000, remaining - shared)
+  return `public, max-age=${Math.min(60, shared)}, s-maxage=${shared}, stale-while-revalidate=${stale}`
+}
+
 export const albumRoutes = new Elysia({ prefix: '/api' })
   .get('/featured', async ({ query, set }) => {
     try {
@@ -30,9 +38,8 @@ export const albumRoutes = new Elysia({ prefix: '/api' })
 
       set.headers ??= {}
       // Refresh failures come back as []; caching that would blank the page for everyone.
-      set.headers['Cache-Control'] = data.length
-        ? 'public, max-age=60, s-maxage=300, stale-while-revalidate=21000'
-        : 'no-store'
+      const cache = normalizedMode === 'recent-popular' ? recentCacheControl() : 'public, max-age=60, s-maxage=300, stale-while-revalidate=21000'
+      set.headers['Cache-Control'] = data.length ? cache : 'no-store'
       return { data: await hydrate(data) }
     } catch (error) {
       console.error('[featured] error', error)
@@ -71,9 +78,7 @@ export const albumRoutes = new Elysia({ prefix: '/api' })
         recentReleasesData.length > 0
 
       set.headers ??= {}
-      set.headers['Cache-Control'] = isHealthy
-        ? 'public, max-age=60, s-maxage=300, stale-while-revalidate=21000'
-        : 'no-store'
+      set.headers['Cache-Control'] = isHealthy ? recentCacheControl() : 'no-store'
       return {
         mostHappening: {
           data: mostHappeningData,

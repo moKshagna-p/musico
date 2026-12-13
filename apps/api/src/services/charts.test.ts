@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 
-import { fetchRecentAppleAlbums, parseBillboard200Albums } from './charts'
+import { fetchRecentAppleAlbums, isRecentReleaseDate, parseBillboard200Albums } from './charts'
 
 const savedChart = await Bun.file(new URL('./fixtures/billboard-200.html', import.meta.url)).text()
 
@@ -62,20 +62,42 @@ test('entities decode once, so an escaped entity stays as text', () => {
   ])
 })
 
-test('recent discovery requires a released album from the last four weeks', async () => {
+test('the window covers 28 UTC calendar days and excludes invalid, partial and future dates', () => {
+  const now = Date.parse('2027-01-03T23:59:59Z')
+  const dates = ['2027-01-03', '2026-12-07', '2026-12-06', '2027-01-04', '2026', '2027-01', null, 'unknown']
+  expect(dates.filter(date => isRecentReleaseDate(date, now))).toEqual(['2027-01-03', '2026-12-07'])
+  expect(isRecentReleaseDate('2026-02-30', Date.parse('2026-03-03'))).toBe(false)
+})
+
+test('only new release shelves supply candidates and catalog dates set the order', async () => {
   const original = globalThis.fetch
-  const item = { kind: 'albums', artistName: 'Artist', name: 'Album', releaseDate: '2026-12-04' }
-  globalThis.fetch = async () => Response.json({ feed: { results: [
-    { ...item, releaseDate: '2026-12-13' },
-    { ...item, releaseDate: '2026-10-01' },
-    { ...item, releaseDate: 'unknown' },
-    { ...item, kind: 'songs' },
-    item,
-  ] } })
+  const shelf = (title, ids) => ({
+    header: { item: { titleLink: { title } } },
+    items: ids.map(id => ({ contentDescriptor: { kind: 'album', identifiers: { storeAdamID: id } } })),
+  })
+  const sections = [shelf('Trending Songs', ['9']), shelf('New This Week', ['1', '2']), shelf('Recent Releases', ['2', '3', '4'])]
+  const item = { collectionType: 'Album', artistName: 'Artist', collectionName: 'Album', releaseDate: '2026-12-04T08:00:00Z' }
+  const requests = []
+  globalThis.fetch = async (url) => {
+    requests.push(url)
+    if (url === 'https://music.apple.com/us/new') {
+      return new Response(`<script id="serialized-server-data">${JSON.stringify({ data: [{ data: { sections } }] })}</script>`)
+    }
+    return Response.json({ results: [
+      { ...item, collectionId: 1 },
+      { ...item, collectionId: 2, collectionName: 'Newest', releaseDate: '2026-12-11T08:00:00Z' },
+      { ...item, collectionId: 3, releaseDate: '2026-12-13T08:00:00Z' },
+      { ...item, collectionId: 4, releaseDate: '2026-10-01T08:00:00Z' },
+      { ...item, collectionId: 9 },
+    ] })
+  }
   try {
     expect(await fetchRecentAppleAlbums(Date.parse('2026-12-12'))).toEqual([
+      { artist: 'Artist', name: 'Newest', releaseDate: '2026-12-11' },
       { artist: 'Artist', name: 'Album', releaseDate: '2026-12-04' },
     ])
+    expect(requests).toHaveLength(2)
+    expect(new URL(requests[1]).searchParams.get('id')).toBe('1,2,3,4')
   } finally {
     globalThis.fetch = original
   }

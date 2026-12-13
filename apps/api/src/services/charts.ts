@@ -1,3 +1,5 @@
+import { readAppleServerData } from './artistImages'
+
 const BILLBOARD_200_URL = 'https://ca.billboard.com/charts/billboard-200'
 
 export interface ChartAlbum {
@@ -77,23 +79,60 @@ export const fetchBillboard200Albums = async (limit = 12) => {
   return parseBillboard200Albums(html, limit)
 }
 
-// Apple supplies full release dates where the Discogs search index usually gives only a year.
-// These are discovery candidates for Recent Releases, never evidence of a Billboard position.
+const DAY_MS = 86_400_000
+
+// Release dates are calendar dates. Include today (UTC) and the preceding 27 days.
+export const isRecentReleaseDate = (date: unknown, now = Date.now()): date is string => {
+  if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return false
+  const day = Date.parse(date)
+  const today = Math.floor(now / DAY_MS) * DAY_MS
+  return day >= today - 27 * DAY_MS && day <= today && new Date(day).toISOString().slice(0, 10) === date
+}
+
+type AppleShelf = {
+  header?: { item?: { titleLink?: { title?: string } } }
+  items?: { contentDescriptor?: { kind?: string; identifiers?: { storeAdamID?: string } } }[]
+}
+
+type AppleAlbum = {
+  collectionId: number
+  collectionType: string
+  artistName: string
+  collectionName: string
+  releaseDate: string
+}
+
 export const fetchRecentAppleAlbums = async (now = Date.now()) => {
-  const response = await fetch('https://rss.marketingtools.apple.com/api/v2/us/music/most-played/50/albums.json', {
-    signal: AbortSignal.timeout(5000),
-  })
-  if (!response.ok) throw new Error(`Apple album feed request failed: ${response.status}`)
-  const { feed } = await response.json() as {
-    feed?: { results?: Array<{ kind: string; artistName: string; name: string; releaseDate: string }> }
-  }
-  const recent = []
-  for (const item of feed?.results ?? []) {
-    if (item.kind !== 'albums' || !item.artistName?.trim() || !item.name?.trim()) continue
-    const date = Date.parse(item.releaseDate)
-    if (date <= now && date >= now - 28 * 86400000) {
-      recent.push({ artist: item.artistName, name: item.name, releaseDate: item.releaseDate })
+  const page = await fetch('https://music.apple.com/us/new', { signal: AbortSignal.timeout(10000) })
+  if (!page.ok) throw new Error(`Apple Music new releases request failed: ${page.status}`)
+  const serialized = readAppleServerData(await page.text())
+  if (!serialized) throw new Error('Apple Music new releases page has no server data')
+  const { data } = JSON.parse(serialized) as { data?: { data?: { sections?: AppleShelf[] } }[] }
+  const ids = new Set<string>()
+  for (const section of data?.[0]?.data?.sections ?? []) {
+    const title = section.header?.item?.titleLink?.title
+    if (title !== 'New This Week' && title !== 'Recent Releases') continue
+    for (const { contentDescriptor } of section.items ?? []) {
+      const id = contentDescriptor?.identifiers?.storeAdamID
+      if (contentDescriptor?.kind === 'album' && id && /^\d+$/.test(id)) ids.add(id)
     }
   }
-  return recent
+  if (!ids.size) throw new Error('Apple Music returned no new release shelves')
+
+  // The shelves provide album identities but no dates. Verify all dates in one catalog request.
+  const response = await fetch(`https://itunes.apple.com/lookup?country=us&id=${[...ids].slice(0, 100).join(',')}`, {
+    signal: AbortSignal.timeout(10000),
+  })
+  if (!response.ok) throw new Error(`Apple album lookup failed: ${response.status}`)
+  const { results } = await response.json() as { results: AppleAlbum[] }
+  const recent = []
+  for (const item of results) {
+    if (item.collectionType !== 'Album' || !ids.has(String(item.collectionId))) continue
+    const artist = item.artistName?.trim()
+    const name = item.collectionName?.trim()
+    const releaseDate = item.releaseDate?.split('T')[0]
+    if (!artist || !name || / - Single$/i.test(name) || !isRecentReleaseDate(releaseDate, now)) continue
+    recent.push({ artist, name, releaseDate })
+  }
+  return recent.sort((a, b) => b.releaseDate.localeCompare(a.releaseDate))
 }

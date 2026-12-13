@@ -36,11 +36,17 @@ test('reads the latest snapshot in a single SQL statement scoped to its section'
     const queries = []
     const db = drizzle(async (sql, params) => {
       queries.push({ sql, params })
-      return { rows: [] }
+      return { rows: [
+        ['recent-popular', 'r:old', 0, 'Expired', ['Artist'], '2026-11-01', 2026],
+        ['recent-popular', 'r:year', 1, 'No date', ['Artist'], null, 2026],
+        ['recent-popular', 'r:earlier', 2, 'Earlier', ['Artist'], '2026-12-05', 2026],
+        ['recent-popular', 'r:latest', 3, 'Latest', ['Artist'], '2026-12-12', 2026],
+      ] }
     })
+    Date.now = () => Date.parse('2026-12-12T12:00:00Z')
     mock.module('./src/core/db.ts', () => ({ db }))
     const { loadStoredFeaturedSection } = await import('./src/services/trending.ts')
-    const result = await loadStoredFeaturedSection('recent-popular', 12)
+    const result = await loadStoredFeaturedSection('recent-popular', 1)
     console.log(JSON.stringify({ result, queries }))
   `
   const child = Bun.spawn([process.execPath, '--eval', script], {
@@ -53,11 +59,11 @@ test('reads the latest snapshot in a single SQL statement scoped to its section'
   expect(stderr).toBe('')
   expect(exitCode).toBe(0)
   const { result, queries } = JSON.parse(stdout)
-  expect(result).toEqual([])
+  expect(result.map(album => album.id)).toEqual(['r:latest'])
   expect(queries).toHaveLength(1)
   expect(queries[0].sql).toContain('= (select max(')
   expect(queries[0].sql).toContain('order by "stored_trending_album"."rank" asc limit')
-  expect(queries[0].params).toEqual(['recent-popular', 'recent-popular', 12])
+  expect(queries[0].params).toEqual(['recent-popular', 'recent-popular', 50])
 })
 
 const insertedModes = (queries: { sql: string; params: string[] }[]) =>
@@ -69,9 +75,19 @@ const runRefreshScenario = async (scenario: string) => {
     import { mock } from 'bun:test'
     import { drizzle } from 'drizzle-orm/pg-proxy'
     const scenario = ${JSON.stringify(scenario)}
+    Date.now = () => Date.parse('2026-12-12T12:00:00Z')
     const queries = []
     const db = drizzle(async (sql, params) => {
       queries.push({ sql, params })
+      if (scenario === 'stored' && sql.includes('select max(') && params[0] === 'recent-popular') {
+        return { rows: [
+          ['recent-popular', 'r:1', 0, 'Year only', ['Artist'], null, 2026],
+          ['recent-popular', 'r:2', 1, 'Expired', ['Artist'], '2026-11-14', 2026],
+          ['recent-popular', 'r:3', 2, 'Still recent', ['Artist'], '2026-11-15', 2026],
+          ['recent-popular', 'r:4', 3, 'Yesterday', ['Artist'], '2026-12-11', 2026],
+          ['recent-popular', 'r:5', 4, 'Tomorrow', ['Artist'], '2026-12-13', 2026],
+        ] }
+      }
       if (scenario === 'rollover' && sql.includes('select max(') && params[0] === 'featured') {
         return { rows: [
           ['featured', 'm:old', 0, 'Dropped', ['Artist']],
@@ -98,12 +114,13 @@ const runRefreshScenario = async (scenario: string) => {
       { id: 'r:2', name: 'Popular', artists: ['Artist'], popularity: 100, reviewCount: 0 },
     ]
     const lookups = []
-    let fallbackCalls = 0
+    let recentLookups = 0
     let searchCalls = 0
     let detailCalls = 0
     mock.module('./src/core/db.ts', () => ({ db }))
     mock.module('./src/core/env.ts', () => ({ env: { HOMEPAGE_REFRESH_MINIMAL: false, HOME_RELEASE_DETAILS_PREWARM_LIMIT: 6 } }))
-    mock.module('./src/services/charts.ts', () => ({ fetchBillboard200Albums: async () => {
+    const charts = await import('./src/services/charts.ts')
+    mock.module('./src/services/charts.ts', () => ({ ...charts, fetchBillboard200Albums: async () => {
       if (scenario === 'billboard-blocked') throw new Error('Billboard 200 request failed: 403')
       if (scenario === 'rollover') return [
         { rank: 1, artist: 'Artist', name: 'New' },
@@ -113,27 +130,38 @@ const runRefreshScenario = async (scenario: string) => {
       if (scenario === 'cold-chart') return Array.from({ length: 25 }, (_, i) => ({ rank: i + 1, artist: 'Artist', name: 'New ' + i }))
       return [{ rank: 3, artist: 'Artist', name: 'First' }]
     }, fetchRecentAppleAlbums: async () => {
-      if (scenario === 'dated') return [
-        { artist: 'Artist', name: 'Brand New', releaseDate: '2026-12-04' },
-        { artist: 'Artist', name: 'Popular', releaseDate: '2026-12-04' },
-      ]
       if (scenario === 'feed-down') throw new Error('offline')
-      return []
+      if (scenario === 'empty') return []
+      const names = scenario === 'dated' ? ['Older', 'Newest', 'Wrong year', 'Newest']
+        : scenario === 'many' ? Array.from({ length: 40 }, (_, i) => 'Title ' + i) : ['Brand New']
+      return names.map(name => ({ artist: 'Recent Artist', name, releaseDate: name === 'Newest' ? '2026-12-12' : '2026-12-04' }))
     } }))
-    mock.module('./src/services/searchSignals.ts', () => ({ getTopSearchQueries: async () => ['stored-interest', 'cache-read-failure'].includes(scenario) ? [{ displayQuery: 'Artist', searchCount: 10 }] : [] }))
     mock.module('./src/services/discogs.ts', () => ({
-      fetchRecentReleaseCandidatesFromDiscogs: async (_limit, options) => { if (options?.hydrate !== false) throw new Error('Refresh must not hydrate details'); fallbackCalls++; return scenario === 'empty' ? [] : [...candidates] },
       getStoredSearchResults: async (queries) => {
         if (scenario === 'cache-read-failure') throw new Error('cache read unavailable')
         return new Map(queries.map((query) => [query, ['empty', 'billboard-unmatched'].includes(scenario)
           ? [] : [{ ...candidates[0], releaseYear: new Date().getFullYear() }]]))
       },
       findHomepageMasters: async (artist, title) => {
+        if (artist === 'Recent Artist') {
+          recentLookups++
+          if (scenario === 'catalog-down') throw new Error('offline')
+          return [{ ...candidates[0], id: 'm:' + title, artists: [artist], name: title,
+            popularity: title === 'Older' ? 10000 : 1, releaseYear: title === 'Wrong year' ? 2000 : 2026 }]
+        }
         lookups.push([artist, title])
-        if (scenario === 'rollover' && title === 'New') return [{ ...candidates[0], id: 'm:new', name: title }]
+        if (scenario === 'stored' && sql.includes('select max(') && params[0] === 'recent-popular') {
+        return { rows: [
+          ['recent-popular', 'r:1', 0, 'Year only', ['Artist'], null, 2026],
+          ['recent-popular', 'r:2', 1, 'Expired', ['Artist'], '2026-11-14', 2026],
+          ['recent-popular', 'r:3', 2, 'Still recent', ['Artist'], '2026-11-15', 2026],
+          ['recent-popular', 'r:4', 3, 'Yesterday', ['Artist'], '2026-12-11', 2026],
+          ['recent-popular', 'r:5', 4, 'Tomorrow', ['Artist'], '2026-12-13', 2026],
+        ] }
+      }
+      if (scenario === 'rollover' && title === 'New') return [{ ...candidates[0], id: 'm:new', name: title }]
         if (scenario === 'cold-chart') return [{ ...candidates[0], id: 'm:' + title, name: title }]
         if (scenario === 'cache-read-failure') return [candidates[0]]
-        if (scenario === 'dated') return [{ ...candidates[0], id: 'm:' + title, name: title, releaseYear: title === 'Popular' ? 2000 : 2026 }]
         return []
       },
       searchReleases: async () => { searchCalls++; return { data: [] } },
@@ -143,7 +171,7 @@ const runRefreshScenario = async (scenario: string) => {
     let result, error
     try { result = await refreshStoredHomeAlbums({ happeningLimit: 24, recentLimit: 24 }) }
     catch (failure) { error = failure.message }
-    console.log(JSON.stringify({ result, error, queries, lookups, fallbackCalls, searchCalls, detailCalls }))
+    console.log(JSON.stringify({ result, error, queries, lookups, recentLookups, searchCalls, detailCalls }))
   `
   const child = Bun.spawn([process.execPath, '--eval', script], {
     cwd: new URL('../..', import.meta.url).pathname,
@@ -158,9 +186,9 @@ const runRefreshScenario = async (scenario: string) => {
 
 for (const scenario of ['billboard-blocked', 'billboard-unmatched']) {
   test(`keeps the stored chart on ${scenario} while still refreshing recent releases`, async () => {
-    const { error, queries, fallbackCalls } = await runRefreshScenario(scenario)
+    const { error, queries, recentLookups } = await runRefreshScenario(scenario)
     expect(error).toContain('featured:')
-    expect(fallbackCalls).toBe(1)
+    expect(recentLookups).toBe(1)
     expect(insertedModes(queries)).toEqual(['recent-popular'])
   })
 }
@@ -190,23 +218,37 @@ test('a cold chart gets bounded live lookups even with unrelated cached results'
   expect(searchCalls + detailCalls).toBe(0)
 })
 
-test('dated releases can debut without user searches and cannot enter the weekly chart', async () => {
+test('recent albums sort by verified date, deduplicate and reject mismatched years', async () => {
   const { result } = await runRefreshScenario('dated')
-  expect(result.recentReleases.data.map((r) => r.id)).toEqual(['m:Brand New', 'r:1', 'r:2'])
-  expect(result.recentReleases.data[0].releaseDate).toBe('2026-12-04')
-  expect(result.mostHappening.data.map((r) => r.id)).toEqual(['r:1'])
+  expect(result.recentReleases.data.map(r => [r.id, r.releaseDate])).toEqual([
+    ['m:Newest', '2026-12-12'], ['m:Older', '2026-12-04'],
+  ])
+  expect(result.mostHappening.data.map(r => r.id)).toEqual(['r:1'])
 })
 
-test('the Discogs scan still runs if the dated feed is unavailable', async () => {
-  const { result } = await runRefreshScenario('feed-down')
-  expect(result.recentReleases.data.map((r) => r.id)).toEqual(['r:1', 'r:2'])
+test('only still-valid stored releases survive a partial refresh, in date order', async () => {
+  const { result } = await runRefreshScenario('stored')
+  expect(result.recentReleases.data.map(r => r.id)).toEqual(['r:4', 'm:Brand New', 'r:3'])
+})
+
+test('a feed outage leaves the recent snapshot untouched and reports the failure', async () => {
+  const { error, queries, recentLookups } = await runRefreshScenario('feed-down')
+  expect(error).toContain('recent-popular: offline')
+  expect(recentLookups).toBe(0)
+  expect(insertedModes(queries)).toEqual(['featured'])
+})
+
+test('a Discogs outage cannot replace the recent snapshot', async () => {
+  const { error, queries } = await runRefreshScenario('catalog-down')
+  expect(error).toContain('recent-popular: All recent album lookups failed')
+  expect(insertedModes(queries)).toEqual(['featured'])
 })
 
 test('preserves existing snapshots when providers return no albums and reports both failures', async () => {
-  const { error, queries, fallbackCalls } = await runRefreshScenario('empty')
+  const { error, queries, recentLookups } = await runRefreshScenario('empty')
   expect(error).toContain('featured: Homepage refresh returned no albums')
   expect(error).toContain('recent-popular: Homepage refresh returned no albums')
-  expect(fallbackCalls).toBe(1)
+  expect(recentLookups).toBe(0)
   expect(queries.some((query) => /^(delete|insert)/.test(query.sql))).toBe(false)
 })
 
@@ -218,20 +260,18 @@ test('attempts the recent section even when the featured database write fails', 
 })
 
 
-test('homepage refresh retains cached search interest without interactive searches or detail prewarming', async () => {
-  const { result, fallbackCalls, searchCalls, detailCalls } = await runRefreshScenario('stored-interest')
-  expect(result.recentReleases.data.map((release) => release.id)).toEqual(['r:1', 'r:2'])
-  expect(fallbackCalls).toBe(1)
-  expect(searchCalls).toBe(0)
-  expect(detailCalls).toBe(0)
+test('scheduled refresh bounds catalog requests and skips interactive search and prewarming', async () => {
+  const { result, recentLookups, searchCalls, detailCalls } = await runRefreshScenario('many')
+  expect(result.recentReleases.data).toHaveLength(9)
+  expect(recentLookups).toBe(9)
+  expect(searchCalls + detailCalls).toBe(0)
 })
 
-test('uses live matching and recent candidates when the optional search cache read fails', async () => {
-  const { result, error, queries, fallbackCalls, searchCalls } = await runRefreshScenario('cache-read-failure')
+test('recent releases are independent of the search cache', async () => {
+  const { result, error, queries, searchCalls } = await runRefreshScenario('cache-read-failure')
   expect(error).toBeUndefined()
-  expect(result.recentReleases.data.map((release) => release.id)).toEqual(['r:1', 'r:2'])
+  expect(result.recentReleases.data.map(release => release.id)).toEqual(['m:Brand New'])
   expect(insertedModes(queries)).toEqual(['featured', 'recent-popular'])
-  expect(fallbackCalls).toBe(1)
   expect(searchCalls).toBe(0)
 })
 
