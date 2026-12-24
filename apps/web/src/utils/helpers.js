@@ -10,10 +10,9 @@ export const getCommunityStats = (album) => {
 }
 
 export const formatDuration = (ms) => {
-  if (!ms || ms === 0) return '–'
-  const minutes = Math.floor(ms / 60000)
-  const seconds = Math.round((ms % 60000) / 1000)
-  return `${minutes}:${seconds.toString().padStart(2, '0')}`
+  if (!ms) return '–'
+  const seconds = Math.round(ms / 1000)
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
 }
 
 export const formatReleaseDate = (date, releaseYear) => {

@@ -1,10 +1,7 @@
-import { desc, gte, sql } from 'drizzle-orm'
+import { sql } from 'drizzle-orm'
 
 import { db } from '../core/db'
 import { userSearchTrend } from '../core/schema'
-
-const SEARCH_WINDOW_DAYS = 45
-const MAX_TOP_SEARCH_QUERIES = 18
 
 const normalizeQuery = (value: string) =>
   value
@@ -38,21 +35,4 @@ export const recordSearchQuery = async (query: string) => {
         lastSearchedAt: now,
       },
     })
-}
-
-export const getTopSearchQueries = async (limit = MAX_TOP_SEARCH_QUERIES) => {
-  const since = new Date(Date.now() - SEARCH_WINDOW_DAYS * 24 * 60 * 60 * 1000)
-  const rows = await db
-    .select({
-      normalizedQuery: userSearchTrend.normalizedQuery,
-      displayQuery: userSearchTrend.displayQuery,
-      searchCount: userSearchTrend.searchCount,
-      lastSearchedAt: userSearchTrend.lastSearchedAt,
-    })
-    .from(userSearchTrend)
-    .where(gte(userSearchTrend.lastSearchedAt, since))
-    .orderBy(desc(userSearchTrend.searchCount), desc(userSearchTrend.lastSearchedAt))
-    .limit(Math.max(1, limit))
-
-  return rows
 }

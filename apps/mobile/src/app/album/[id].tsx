@@ -6,6 +6,7 @@ import { StyleSheet, TextInput, useWindowDimensions, View } from 'react-native'
 import Animated, { FadeIn, FadeInDown, LinearTransition } from 'react-native-reanimated'
 
 import { getRelease, getStreamingLinks, searchStreamingLinks, type Album } from '@/lib/api'
+import { formatDuration } from '@/lib/duration'
 import { useAuth, useMe } from '@/lib/state'
 import { ALBUM_SLEEVE, Billboard } from '@/ui/album'
 import { ArtistName, Display, Muted, Pill, Press, RatingStars, Skeleton, StreamingLinks, T, scalesUp } from '@/ui/kit'
@@ -15,11 +16,6 @@ import { Screen } from '@/ui/Screen'
 import { colors, display, easeOut, fonts, GUTTER } from '@/ui/theme'
 import { VinylSleeve } from '@/ui/vinyl'
 
-const formatDuration = (ms?: number) => {
-  if (!ms) return '–'
-  const minutes = Math.floor(ms / 60000)
-  return `${minutes}:${Math.round((ms % 60000) / 1000).toString().padStart(2, '0')}`
-}
 const formatCount = (value = 0) => (value > 999999 ? `${(value / 1e6).toFixed(1)}M` : value > 999 ? `${(value / 1000).toFixed(1)}K` : String(value))
 const rise = (delay: number) => FadeInDown.delay(delay).duration(500).easing(easeOut).withInitialValues({ opacity: 0, transform: [{ translateY: 12 }] })
 
