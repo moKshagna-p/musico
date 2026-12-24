@@ -114,7 +114,7 @@ jobs:
 
       - name: Install Playwright browsers
         if: steps.filter.outputs.code != 'false'
-        run: bunx playwright install --with-deps chromium
+        run: bunx playwright install --with-deps --only-shell chromium
 
       - name: E2E tests
         if: steps.filter.outputs.code != 'false'

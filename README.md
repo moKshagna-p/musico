@@ -41,18 +41,20 @@ All album data comes from [Discogs](https://www.discogs.com), so nearly any reco
 
 | Layer | Stack |
 | :--- | :--- |
-| Frontend | React, Vite, TailwindCSS, TanStack Query, Framer Motion |
+| Mobile | Expo, React Native, Expo Router |
+| Web | React, Vite, TailwindCSS, TanStack Query, Framer Motion |
 | Backend | Bun, Elysia, Better Auth |
 | Data | PostgreSQL (Neon), Drizzle ORM |
 | Hosting | Vercel (web), Cloudflare Workers (API) |
-| Tooling | Turbo, mprocs, Vitest, Playwright |
+| Tooling | Turbo, mprocs, Bun test, Node.js test runner, Playwright |
 
-The repo is a Turbo monorepo with two apps:
+The repo is a Turbo monorepo with three apps:
 
 ```
 apps/
-  web/   React frontend
-  api/   Elysia API that wraps Discogs, with Postgres and in-memory caching
+  web/      React frontend
+  mobile/   Expo app for Android and iOS
+  api/      Elysia API that wraps Discogs, with Postgres and in-memory caching
 ```
 
 The API caches Discogs responses in Postgres and in memory, so pages load quickly and the upstream API isn't hit more than it needs to be.
@@ -76,7 +78,8 @@ bun run dev
 
 ```bash
 bun run lint        # lint every workspace
-bun run test        # API and web unit tests
+bun run test        # API, mobile, and web tests
+bun run test:scripts # Repository script tests
 bun run test:e2e    # Playwright end-to-end tests
 ```
 
