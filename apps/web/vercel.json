@@ -20,11 +20,11 @@
   "rewrites": [
       {
         "source": "/api/:path((?!discogs$).*)",
-        "destination": "https://musico-api.mokshagnareddy45.workers.dev/api/:path*"
+        "destination": "https://musico-api.m0ksh.workers.dev/api/:path*"
       },
       {
         "source": "/api",
-        "destination": "https://musico-api.mokshagnareddy45.workers.dev/api"
+        "destination": "https://musico-api.m0ksh.workers.dev/api"
       },
       {
         "source": "/((?!api).*)",
