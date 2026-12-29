@@ -1,11 +1,15 @@
+import { useQuery } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 
 import PageTransition from '../components/ui/PageTransition.jsx'
+import PasswordField from '../components/ui/PasswordField.jsx'
 import SpinVinyl from '../components/ui/SpinVinyl.jsx'
 import { AuthPageSkeleton } from '../components/ui/PageLoadingState.jsx'
 import { useAuth } from '../hooks/useAuth.js'
 import { USERNAME_STATUS_TEXT, cleanUsername, useUsernameStatus } from '../hooks/useUsernameStatus.js'
+import api from '../services/apiClient.js'
+import { authClient } from '../services/authClient.js'
 import { updateMyProfile } from '../services/socialService.js'
 
 const Auth = () => {
@@ -19,7 +23,19 @@ const Auth = () => {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState('')
+  const { data: options } = useQuery({
+    queryKey: ['sign-in-options'],
+    queryFn: () => api.get('/api/sign-in-options'),
+    retry: false,
+  })
+  const [googlePending, setGooglePending] = useState(false)
+  const [code] = useState(() => new URLSearchParams(window.location.search).get('error'))
+  const destination = mode === 'sign-in' && code === 'account_not_linked'
+    ? '/settings' : '/'
+  const [error, setError] = useState(() => {
+    if (code === 'account_not_linked') return 'Sign in with your password, then choose Connect Google to use either sign-in method.'
+    return code ? 'Google sign-in was not completed. Please try again.' : ''
+  })
   const [showVinyl, setShowVinyl] = useState(() => window.matchMedia('(min-width: 768px)').matches)
 
   useEffect(() => {
@@ -37,12 +53,30 @@ const Auth = () => {
 
   useEffect(() => {
     if (!isPending && user) {
-      navigate('/', { replace: true })
+      navigate(destination, { replace: true })
     }
-  }, [isPending, user, navigate])
+  }, [isPending, user, navigate, destination])
+
+  const signInWithGoogle = async () => {
+    setError('')
+    setGooglePending(true)
+    try {
+      const { error } = await authClient.signIn.social({
+        provider: 'google',
+        callbackURL: window.location.origin + '/',
+        errorCallbackURL: window.location.origin + '/auth',
+      })
+      if (error) throw error
+      window.localStorage.setItem('musico:last-activity-at', String(Date.now()))
+    } catch {
+      setError('Could not start Google sign-in. Please try again.')
+      setGooglePending(false)
+    }
+  }
 
   const onSubmit = async (event) => {
     event.preventDefault()
+    if (googlePending || submitting) return
     setError('')
     if (mode === 'sign-up' && usernameStatus !== 'available') {
       setError(usernameStatus === 'error' ? USERNAME_STATUS_TEXT.error : usernameStatus === 'checking' ? 'Still checking that username…' : 'Pick an available username.')
@@ -84,7 +118,7 @@ const Auth = () => {
       // If someone grabbed the name in the meantime, Profile still prompts for one.
       if (mode === 'sign-up') await updateMyProfile({ username }).catch(() => {})
 
-      navigate('/', { replace: true })
+      navigate(destination, { replace: true })
     } catch {
       setError('Unable to authenticate. Please try again.')
     } finally {
@@ -217,22 +251,22 @@ const Auth = () => {
               />
             </div>
 
-            <div>
-              <label htmlFor="password" className="mb-1.5 block text-sm text-muted">
-                Password
-              </label>
-              <input
-                id="password"
-                name="password"
-                type="password"
-                required
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                autoComplete={mode === 'sign-in' ? 'current-password' : 'new-password'}
-                className="w-full rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3.5 text-paper placeholder:text-muted/70 outline-none transition focus:border-white/35 focus:bg-white/[0.05] focus-visible:outline-none"
-                placeholder="••••••••"
-              />
-            </div>
+            <PasswordField
+              key={mode}
+              label="Password"
+              name="password"
+              required
+              value={password}
+              onChange={event => setPassword(event.target.value)}
+              autoComplete={mode === 'sign-in' ? 'current-password' : 'new-password'}
+              placeholder="••••••••"
+            />
+
+            {mode === 'sign-in' && (
+              <Link to="/reset-password" className="block text-right text-sm text-muted underline underline-offset-4 hover:text-paper">
+                Forgot password?
+              </Link>
+            )}
 
             {error && (
               <p aria-live="polite" className="rounded-2xl border border-red-300/20 bg-red-400/[0.08] px-4 py-3 text-sm text-red-200">
@@ -242,12 +276,22 @@ const Auth = () => {
 
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || googlePending}
               className="w-full rounded-full bg-paper px-4 py-3.5 text-sm font-medium text-black transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
             >
               {submitLabel}
             </button>
           </form>
+          {options?.google && (
+            <button
+              type="button"
+              onClick={signInWithGoogle}
+              disabled={submitting || googlePending}
+              className="mt-3 w-full rounded-full border border-white/25 px-4 py-3.5 text-sm font-medium text-paper transition-colors hover:bg-white/10 disabled:opacity-60"
+            >
+              {googlePending ? 'Opening Google…' : 'Continue with Google'}
+            </button>
+          )}
         </div>
       </section>
     </PageTransition>

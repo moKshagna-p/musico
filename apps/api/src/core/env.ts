@@ -50,6 +50,13 @@ export const env = new Proxy({} as Record<string, unknown>, {
       case 'DATABASE_URL': return requireEnv('DATABASE_URL')
       case 'BETTER_AUTH_URL': return requireEnv('BETTER_AUTH_URL')
       case 'BETTER_AUTH_SECRET': return requireEnv('BETTER_AUTH_SECRET')
+      case 'RESEND_API_KEY': return sanitizeOptionalSecret(get('RESEND_API_KEY'))
+      case 'RESEND_TEST_EMAIL': return get('RESEND_TEST_EMAIL')
+      case 'GOOGLE_OAUTH': {
+        const clientId = sanitizeOptionalSecret(get('GOOGLE_CLIENT_ID'))
+        const clientSecret = sanitizeOptionalSecret(get('GOOGLE_CLIENT_SECRET'))
+        return clientId && clientSecret ? { clientId, clientSecret } : undefined
+      }
       case 'ALLOWED_ORIGINS': return parseOrigins(get('ALLOWED_ORIGIN'), 'http://localhost:5173')
       case 'DISCOGS_TOKEN': return sanitizeOptionalSecret(get('DISCOGS_TOKEN'))
       case 'DISCOGS_KEY': return sanitizeOptionalSecret(get('DISCOGS_KEY'))
@@ -81,6 +88,9 @@ export const env = new Proxy({} as Record<string, unknown>, {
   DATABASE_URL: string
   BETTER_AUTH_URL: string
   BETTER_AUTH_SECRET: string
+  RESEND_API_KEY: string | undefined
+  RESEND_TEST_EMAIL: string | undefined
+  GOOGLE_OAUTH: { clientId: string; clientSecret: string } | undefined
   ALLOWED_ORIGINS: string[]
   DISCOGS_TOKEN: string | undefined
   DISCOGS_KEY: string | undefined

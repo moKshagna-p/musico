@@ -123,3 +123,85 @@ test('reduced motion keeps the idle label still while keyboard browsing works', 
   await expect(record).toHaveAttribute('aria-valuenow', '2')
   await expect.poll(rotation).not.toBe(idle)
 })
+
+test('Google sign-in bypasses email fields and explains a matching unlinked account', async ({ page }) => {
+  await installApiMocks(page)
+  await page.route('**/api/sign-in-options', route => route.fulfill({ json: { google: true } }))
+  await page.route('**/api/auth/sign-in/social', route => {
+    const { provider, callbackURL, errorCallbackURL } = route.request().postDataJSON()
+    const { origin } = new URL(page.url())
+    expect(provider).toBe('google')
+    expect(callbackURL).toBe(origin + '/')
+    expect(errorCallbackURL).toBe(origin + '/auth')
+    return route.fulfill({ json: { redirect: true, url: errorCallbackURL + '?error=account_not_linked' } })
+  })
+  await page.goto('/auth')
+  await page.getByRole('button', { name: 'Continue with Google' }).click()
+  await expect(page.getByText(/Sign in with your password/)).toBeVisible()
+  let connected = false
+  await page.route('**/api/auth/list-accounts*', route => route.fulfill({ json: [
+    { userId: 'user-e2e', providerId: 'credential' },
+    ...(connected ? [{ userId: 'user-e2e', providerId: 'google' }] : []),
+  ] }))
+  await page.route('**/api/auth/link-social', route => {
+    const { provider, callbackURL } = route.request().postDataJSON()
+    expect(provider).toBe('google')
+    expect(callbackURL).toBe(new URL('/profile', page.url()).href)
+    expect(route.request().postDataJSON().errorCallbackURL).toBe(new URL('/settings', page.url()).href)
+    connected = true
+    return route.fulfill({ json: { redirect: true, url: callbackURL } })
+  })
+  await page.route('**/api/auth/unlink-account', route => {
+    expect(route.request().postDataJSON().providerId).toBe('google')
+    connected = false
+    return route.fulfill({ json: { status: true } })
+  })
+  await page.getByLabel('Email').fill('e2e@musico.dev')
+  await page.getByLabel('Password').fill('password123')
+  await page.locator('form').getByRole('button', { name: 'Sign In' }).click()
+  await page.getByRole('button', { name: 'Connect Google', exact: true }).click()
+  await expect(page).toHaveURL('/profile')
+  await expect(page.getByRole('heading', { name: 'Connected Accounts' })).toHaveCount(0)
+  await page.getByRole('link', { name: 'Settings' }).click()
+  await expect(page).toHaveURL('/settings')
+  await page.getByRole('button', { name: 'Disconnect Google' }).click()
+  await expect(page.getByText('Google disconnected.')).toBeVisible()
+  await expect(page.getByText('Email and password · Enabled')).toBeVisible()
+})
+
+test('forgot password requests an email and handles expired and valid links without retaining the token in the URL', async ({ page }) => {
+  await installApiMocks(page)
+  await page.route('**/api/auth/request-password-reset', route => {
+    expect(route.request().postDataJSON()).toEqual({ email: 'listener@example.org' })
+    return route.fulfill({ json: { status: true } })
+  })
+  await page.route('**/api/auth/reset-password', route => {
+    const { token, newPassword } = route.request().postDataJSON()
+    expect(newPassword).toBe('new password')
+    return token === 'expired'
+      ? route.fulfill({ status: 400, json: { code: 'INVALID_TOKEN' } })
+      : route.fulfill({ json: { status: token === 'valid' } })
+  })
+  await page.goto('/auth')
+  await page.getByRole('link', { name: 'Forgot password?' }).click()
+  await page.getByLabel('Email', { exact: true }).fill('listener@example.org')
+  await page.getByRole('button', { name: 'Send reset link' }).click()
+  await expect(page.getByText(/If this email is eligible/)).toBeVisible()
+  for (const token of ['expired', 'valid']) {
+    await page.goto('/reset-password#token=' + token)
+    await expect(page).toHaveURL('/reset-password')
+    await page.getByLabel('New password', { exact: true }).fill('new password')
+    await page.getByRole('button', { name: 'Show new password' }).click()
+    await expect(page.getByLabel('New password', { exact: true })).toHaveAttribute('type', 'text')
+    await expect(page.getByLabel('Confirm password')).toHaveAttribute('type', 'password')
+    await page.getByLabel('Confirm password').fill('different password')
+    await page.getByRole('button', { name: 'Update password' }).click()
+    await expect(page.getByRole('alert')).toHaveText('Passwords do not match.')
+    await page.getByLabel('Confirm password').fill('new password')
+    await page.getByRole('button', { name: 'Update password' }).click()
+    if (token === 'expired') await expect(page.getByText(/invalid, expired or already used/)).toBeVisible()
+  }
+  await expect(page.getByText(/Password updated/)).toBeVisible()
+  await page.getByRole('link', { name: 'Back to sign in' }).click()
+  await expect(page).toHaveURL('/auth')
+})

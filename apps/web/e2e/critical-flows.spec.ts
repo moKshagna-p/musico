@@ -20,6 +20,47 @@ test.describe('Critical user flows', () => {
     await expect(page.getByRole('banner').getByRole('link', { name: /profile/i })).toBeVisible()
   })
 
+  test('password visibility preserves the value and resets when switching forms', async ({ page }) => {
+    await page.goto('/auth')
+    const input = page.getByLabel('Password', { exact: true })
+    await input.fill('example-password')
+    await expect(input).toHaveAttribute('type', 'password')
+    await page.getByRole('button', { name: 'Show password' }).click()
+    await expect(input).toHaveAttribute('type', 'text')
+    await expect(input).toHaveValue('example-password')
+    await page.getByRole('button', { name: 'Create Account' }).click()
+    await expect(input).toHaveAttribute('type', 'password')
+    await page.getByRole('button', { name: 'Show password' }).click()
+    await page.getByRole('button', { name: 'Hide password' }).click()
+    await expect(input).toHaveAttribute('type', 'password')
+  })
+
+  test('a Google-only user can add a password before disconnecting', async ({ page }) => {
+    await signIn(page)
+    let hasPassword = false
+    await page.route('**/api/auth/list-accounts*', route => route.fulfill({ json: [
+      { userId: 'user-e2e', providerId: 'google' },
+      ...(hasPassword ? [{ userId: 'user-e2e', providerId: 'credential' }] : []),
+    ] }))
+    await page.route('**/api/auth/add-password', route => {
+      expect(route.request().postDataJSON()).toEqual({ newPassword: 'password123' })
+      hasPassword = true
+      return route.fulfill({ json: { status: true } })
+    })
+    await page.goto('/profile')
+    await page.getByRole('link', { name: 'Settings' }).click()
+    await expect(page.getByLabel('New password')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Disconnect Google' })).toHaveCount(0)
+    await page.getByLabel('New password').fill('password123')
+    await page.getByRole('button', { name: 'Show new password' }).click()
+    await expect(page.getByLabel('New password')).toHaveAttribute('type', 'text')
+    await page.getByRole('button', { name: 'Add password' }).click()
+    await expect(page.getByRole('button', { name: 'Disconnect Google' })).toBeVisible()
+    await expect(page.getByLabel('New password')).toHaveCount(0)
+    await page.getByRole('button', { name: 'Sign Out' }).click()
+    await expect(page).toHaveURL('/auth')
+  })
+
   test('sign-up requires an available username and the feed addresses the user by it', async ({ page }) => {
     await page.goto('/auth')
     await page.getByRole('button', { name: 'Create Account' }).click()
