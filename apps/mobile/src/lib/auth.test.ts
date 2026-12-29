@@ -13,26 +13,41 @@ const client = {
   getSession: async () => ({ data: session }),
   requestPasswordReset: mock(async () => ({})),
   listAccounts: mock(),
+  $fetch: mock(),
   linkSocial: mock(async () => ({})),
   signOut: mock(async () => ({})),
 }
 const cache = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } })
 const accountKey = ['accounts', user.id]
 const screenTree = screen => createElement(QueryClientProvider, { client: cache }, createElement(screen))
-mock.module('@/lib/api', () => ({ authClient: client, api: async () => ({ google: true }), updateProfile: mock() }))
+mock.module('@/lib/api', () => ({ authClient: client, api: async () => ({ google: true }), updateProfile: mock(), getArtistLogo: mock() }))
 mock.module('@/lib/state', () => ({ useAuth: () => session }))
 mock.module('@/lib/username', () => ({ useUsernameStatus: () => ({}), cleanUsername: mock(), STATUS_TEXT: {} }))
 mock.module('expo-router', () => ({ router, Redirect: 'Redirect' }))
-mock.module('react-native', () => ({ View: 'View', Pressable: 'Pressable', StyleSheet: { create: s => s } }))
+mock.module('react-native', () => ({
+  View: 'View', Pressable: 'Pressable', Text: 'Text', TextInput: 'TextInput',
+  PixelRatio: { getFontScale: () => 1 }, StyleSheet: { create: s => s },
+}))
 const animation = { duration: () => animation, easing: () => animation }
 mock.module('react-native-reanimated', () => ({
-  default: { View: 'View' }, FadeInDown: animation, FadeOut: animation, LinearTransition: animation,
-  useAnimatedStyle: mock(), withSpring: mock(),
+  default: { View: 'View', createAnimatedComponent: component => component },
+  FadeIn: animation, FadeInDown: animation, FadeOut: animation, LinearTransition: animation,
+  useAnimatedStyle: mock(), useSharedValue: value => ({ value }), withSpring: mock(),
+  interpolate: mock(), withRepeat: mock(), withSequence: mock(), withTiming: mock(),
 }))
-mock.module('@/ui/theme', () => ({ colors: {}, easeOut: mock() }))
+mock.module('@/ui/theme', () => ({ colors: {}, fonts: {}, display: mock(), spring: {}, easeOut: mock() }))
 mock.module('@/ui/Screen', () => ({ Screen: 'Screen' }))
 mock.module('@/ui/profile', () => ({ GhostButton: 'Button', Sheet: 'Sheet' }))
-mock.module('@/ui/kit', () => ({ Display: 'Display', Field: 'Field', Muted: 'Muted', Press: 'Press', T: 'T' }))
+for (const icon of ['Feather', 'FontAwesome', 'FontAwesome5']) {
+  mock.module('@expo/vector-icons/' + icon, () => ({ default: icon }))
+}
+mock.module('expo-image', () => ({ Image: 'Image' }))
+mock.module('expo-linear-gradient', () => ({ LinearGradient: 'LinearGradient' }))
+mock.module('expo-haptics', () => ({}))
+mock.module('expo-web-browser', () => ({}))
+mock.module('react-native-gesture-handler', () => ({
+  GestureDetector: 'GestureDetector', useCompetingGestures: mock(), usePanGesture: mock(), useTapGesture: mock(),
+}))
 
 const { default: Auth } = await import('../app/auth')
 const { default: Settings } = await import('../app/settings')
@@ -66,7 +81,7 @@ test('successful Google retry clears the previous linking prompt', async () => {
   })
   const google = tree.root.findByProps({ children: 'Continue with Google' }).parent
   await press(google)
-  expect(tree.root.findAllByType('T').some(node => String(node.props.children).includes('Connect Google'))).toBe(true)
+  expect(tree.root.findAllByType('Text').some(node => String(node.props.children).includes('Connect Google'))).toBe(true)
   await press(google)
   expect(router.replace).toHaveBeenCalledWith('/')
   expect(router.replace).not.toHaveBeenCalledWith('/settings')
@@ -77,10 +92,10 @@ test('reset sheet submits a trimmed email and hides the send button after succes
   await press(tree.root.findByProps({ children: 'Forgot password?' }).parent)
   const sheet = tree.root.findByType('Sheet')
   expect(sheet.props.visible).toBe(true)
-  await act(() => sheet.findByType('Field').props.onChangeText(' ' + user.email + ' '))
+  await act(() => sheet.findByType('TextInput').props.onChangeText(' ' + user.email + ' '))
   await press(button('Send reset link'))
   expect(client.requestPasswordReset).toHaveBeenCalledWith({ email: user.email })
-  expect(sheet.findByType('T').props.children).toBe(resetNotice)
+  expect(sheet.findByType('Text').props.children).toBe(resetNotice)
   expect(sheet.findAllByProps({ label: 'Send reset link' })).toHaveLength(0)
 })
 
@@ -114,5 +129,43 @@ test('Google-only users must add a password before disconnecting', async () => {
   cache.setQueryData(accountKey, { google: true, password: false })
   await render(Settings)
   expect(tree.root.findAllByProps({ label: 'Disconnect Google' })).toHaveLength(0)
-  expect(button('New password').props.secureTextEntry).toBe(true)
+  const password = 'test-password'
+  await act(() => tree.root.findByType('TextInput').props.onChangeText(password))
+  client.$fetch.mockResolvedValueOnce({ error: { status: 403 } }).mockResolvedValueOnce({})
+  await press(button('Add password'))
+  expect(client.$fetch).toHaveBeenCalledWith('/add-password', { method: 'POST', body: { newPassword: password } })
+  expect(tree.root.findByProps({ accessibilityLiveRegion: 'polite' }).props.children).toContain('Sign out')
+  expect(client.listAccounts).not.toHaveBeenCalled()
+  expect(tree.root.findAllByProps({ label: 'Disconnect Google' })).toHaveLength(0)
+
+  expect(button('Add password').props.disabled).toBe(false)
+  const accounts = Promise.withResolvers()
+  client.listAccounts.mockReturnValueOnce(accounts.promise)
+  let update
+  await act(async () => { update = button('Add password').props.onPress() })
+  expect(client.$fetch).toHaveBeenCalledTimes(2)
+  expect(client.listAccounts).toHaveBeenCalledTimes(1)
+  expect(tree.root.findAllByProps({ label: 'Disconnect Google' })).toHaveLength(0)
+  await act(async () => {
+    accounts.resolve({ data: ['google', 'credential'].map(providerId => ({ providerId, userId: user.id })) })
+    await update
+  })
+  expect(button('Disconnect Google').props.disabled).toBe(false)
+  expect(tree.root.findAllByProps({ label: 'Add password' })).toHaveLength(0)
+})
+
+test('password eye toggles masking and its accessible action without changing the value', async () => {
+  await render(Auth)
+  const field = button('Password')
+  const input = field.findByType('TextInput')
+  const eye = label => field.findByProps({ accessibilityRole: 'button', accessibilityLabel: label })
+  await act(() => input.props.onChangeText('test-password'))
+  expect(input.props.secureTextEntry).toBe(true)
+  await press(eye('Show password'))
+  expect(input.props.secureTextEntry).toBe(false)
+  expect(input.props.value).toBe('test-password')
+  expect(eye('Hide password').findByType('Feather').props.name).toBe('eye-off')
+  await press(eye('Hide password'))
+  expect(input.props.secureTextEntry).toBe(true)
+  expect(eye('Show password').findByType('Feather').props.name).toBe('eye')
 })
