@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { FiEdit2, FiLogOut, FiUpload, FiX } from 'react-icons/fi'
+import { FiEdit2, FiSettings, FiUpload, FiX } from 'react-icons/fi'
 import { Link, useNavigate } from 'react-router-dom'
 
 import PageTransition from '../components/ui/PageTransition.jsx'
@@ -90,7 +90,7 @@ const formatReviewedAt = (timestamp) => {
 const Profile = () => {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const { user, isPending, signOutCurrentUser } = useAuth()
+  const { user, isPending } = useAuth()
   const { dashboard, isLoading: dashboardLoading } = useDashboard()
 
   // Social profile state
@@ -306,11 +306,6 @@ const Profile = () => {
     },
     [ratedItems, recentRatingPreviews],
   )
-
-  const handleSignOut = async () => {
-    await signOutCurrentUser()
-    navigate('/auth')
-  }
 
   const totalRated = Number(dashboard?.ratingSummary?.totalRated ?? ratedItems.length)
   const averageRating = Number.isFinite(Number(dashboard?.ratingSummary?.averageRating))
@@ -569,10 +564,10 @@ const Profile = () => {
               <FiEdit2 aria-hidden="true" />
               Edit Profile
             </button>
-            <button type="button" onClick={handleSignOut} className="inline-flex items-center gap-2 rounded-full border border-white/12 px-4 py-2 text-sm text-paper/80 transition-colors hover:border-white/30 hover:text-paper">
-              <FiLogOut aria-hidden="true" />
-              Sign Out
-            </button>
+            <Link to="/settings" className="inline-flex items-center gap-2 rounded-full border border-white/12 px-4 py-2 text-sm text-paper/80 hover:border-white/30 hover:text-paper">
+              <FiSettings aria-hidden="true" />
+              Settings
+            </Link>
           </div>
         </header>
 

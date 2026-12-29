@@ -39,6 +39,7 @@
   },
   "devDependencies": {
     "@types/react": "~19.3.0",
+    "react-test-renderer": "19.3.0",
     "typescript": "~6.0.3"
   },
   "scripts": {

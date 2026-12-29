@@ -8,7 +8,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native'
 import Animated, { FadeIn } from 'react-native-reanimated'
 
-import { authClient, fetchDashboard, fetchFollowers, fetchFollowing, updateProfile } from '@/lib/api'
+import { fetchDashboard, fetchFollowers, fetchFollowing, updateProfile } from '@/lib/api'
 import { useAuth } from '@/lib/state'
 import { cleanUsername, STATUS_TEXT, useUsernameStatus } from '@/lib/username'
 import { enter, ListCard, openAlbum } from '@/ui/album'
@@ -88,11 +88,6 @@ export default function MyProfile() {
 
   const totalRated = Number(dashboard.data?.ratingSummary?.totalRated ?? ratedItems.length)
   const averageRating = Number(dashboard.data?.ratingSummary?.averageRating ?? 0)
-  const signOut = async () => {
-    await authClient.signOut()
-    queryClient.clear()
-    router.replace('/auth')
-  }
 
   return (
     <Screen refreshing={dashboard.isRefetching} onRefresh={() => void dashboard.refetch()}>
@@ -104,7 +99,7 @@ export default function MyProfile() {
           <>
             {!profile?.username ? <GhostButton solid label="Set Username" onPress={() => setSheet('username')} /> : null}
             <GhostButton label="Edit Profile" icon="edit-2" onPress={() => setSheet('edit')} disabled={!profile} />
-            <GhostButton label="Sign Out" icon="log-out" onPress={signOut} />
+            <GhostButton label="Settings" icon="settings" onPress={() => router.push('/settings')} />
           </>
         }
       />

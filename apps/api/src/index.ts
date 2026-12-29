@@ -110,6 +110,7 @@ export const createApp = (options?: ConstructorParameters<typeof Elysia>[0]) => 
   }))
   .get('/health', health)
   .get('/api/health', health)
+  .get('/api/sign-in-options', () => ({ google: Boolean(env.GOOGLE_OAUTH) }))
   .get('/ready', ready)
   .get('/api/ready', ready)
   .use(apiRoutes)

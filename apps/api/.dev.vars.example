@@ -1,4 +1,11 @@
 DATABASE_URL="postgresql://USER:PASSWORD@ep-xxxx-xxxxxx.us-east-1.aws.neon.tech/musico?sslmode=require"
+# Optional Google web client. Register <BETTER_AUTH_URL>/api/auth/callback/google.
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+# Optional Resend test delivery. Only this Resend account email receives links.
+# The first ALLOWED_ORIGIN is the web app that opens reset links.
+RESEND_API_KEY=
+RESEND_TEST_EMAIL=
 BETTER_AUTH_URL="http://localhost:8787"
 BETTER_AUTH_SECRET="replace_with_a_long_random_secret"
 ALLOWED_ORIGIN="http://localhost:5173"

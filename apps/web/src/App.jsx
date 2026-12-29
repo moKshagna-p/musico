@@ -44,11 +44,13 @@ const lazyPage = (load) => {
 
 const Discover = lazy(() => import('./pages/Discover.jsx'))
 const SearchResults = lazy(() => import('./pages/SearchResults.jsx'))
+const Settings = lazy(() => import('./pages/Settings.jsx'))
 const Profile = lazy(() => import('./pages/Profile.jsx'))
 const ProfileHistory = lazy(() => import('./pages/ProfileHistory.jsx'))
 const UserProfile = lazyPage(() => import('./pages/UserProfile.jsx'))
 const Feed = lazy(() => import('./pages/Feed.jsx'))
 const PublicList = lazyPage(() => import('./pages/PublicList.jsx'))
+const ResetPassword = lazy(() => import('./pages/ResetPassword.jsx'))
 const Auth = lazy(() => import('./pages/Auth.jsx'))
 const AlbumDetails = lazyPage(() => import('./pages/AlbumDetails.jsx'))
 const NotFound = lazy(() => import('./pages/NotFound.jsx'))
@@ -96,7 +98,7 @@ const App = () => {
       if (hasTimedOut) {
         window.localStorage.removeItem(LAST_ACTIVITY_KEY)
         await signOutCurrentUser()
-        navigate('/', { replace: true })
+        if (window.location.pathname !== '/reset-password') navigate('/', { replace: true })
       }
     }
 
@@ -206,11 +208,13 @@ const App = () => {
               <Route path="/" element={<Home />} />
               <Route path="/discover" element={withRouteFallback(<Discover />, <DiscoverPageSkeleton />)} />
               <Route path="/search" element={withRouteFallback(<SearchResults />, <SearchResultsPageSkeleton />)} />
+              <Route path="/settings" element={withRouteFallback(<Settings />, <AuthPageSkeleton />)} />
               <Route path="/profile" element={withRouteFallback(<Profile />, <ProfilePageSkeleton own />)} />
               <Route path="/profile/history" element={withRouteFallback(<ProfileHistory />, <ListeningHistoryPageSkeleton />)} />
               <Route path="/profile/:username" element={withRouteFallback(<UserProfile />, <ProfilePageSkeleton />)} />
               <Route path="/feed" element={withRouteFallback(<Feed />, <FeedPageSkeleton />)} />
               <Route path="/lists/:listId" element={withRouteFallback(<PublicList />, <PublicListPageSkeleton />)} />
+              <Route path="/reset-password" element={withRouteFallback(<ResetPassword />, <AuthPageSkeleton />)} />
               <Route path="/auth" element={withRouteFallback(<Auth />, <AuthPageSkeleton />)} />
               <Route path="/admin" element={withRouteFallback(<AdminDashboard />, <AdminDashboardPageSkeleton />)} />
               <Route path="/album/:albumId" element={withRouteFallback(<AlbumDetails />, <AlbumDetailsPageSkeleton />, true)} />

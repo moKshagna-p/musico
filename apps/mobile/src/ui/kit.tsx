@@ -282,6 +282,7 @@ export const EmptyNote = ({ children, dashed = true, align = 'center' }: { child
 
 // The web's inputs: a soft glass box that brightens while focused.
 export const Field = ({ label, ...props }: TextInputProps & { label: string }) => {
+  const [visible, setVisible] = useState(false)
   const focus = useSharedValue(0)
   const box = useAnimatedStyle(() => ({
     borderColor: withTiming(focus.value ? 'rgba(255,255,255,0.35)' : 'rgba(255,255,255,0.1)', { duration: 200 }),
@@ -297,6 +298,9 @@ export const Field = ({ label, ...props }: TextInputProps & { label: string }) =
           style={fieldStyles.input}
           autoCapitalize="none"
           {...props}
+          secureTextEntry={props.secureTextEntry && !visible}
+          autoCorrect={props.secureTextEntry ? false : props.autoCorrect}
+          spellCheck={props.secureTextEntry ? false : props.spellCheck}
           onFocus={(event) => {
             focus.value = 1
             props.onFocus?.(event)
@@ -306,6 +310,16 @@ export const Field = ({ label, ...props }: TextInputProps & { label: string }) =
             props.onBlur?.(event)
           }}
         />
+        {props.secureTextEntry ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`${visible ? 'Hide' : 'Show'} ${label.toLowerCase()}`}
+            onPress={() => setVisible(value => !value)}
+            style={fieldStyles.eye}
+          >
+            <Feather name={visible ? 'eye-off' : 'eye'} size={19} color={colors.muted} />
+          </Pressable>
+        ) : null}
       </Animated.View>
     </View>
   )
@@ -313,8 +327,9 @@ export const Field = ({ label, ...props }: TextInputProps & { label: string }) =
 
 
 const fieldStyles = StyleSheet.create({
-  box: { borderRadius: 16, borderWidth: 1 },
-  input: { paddingHorizontal: 16, paddingVertical: 14, color: colors.paper, fontFamily: fonts.regular, fontSize: 16 },
+  box: { borderRadius: 16, borderWidth: 1, flexDirection: 'row', alignItems: 'center' },
+  eye: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
+  input: { flex: 1, paddingHorizontal: 16, paddingVertical: 14, color: colors.paper, fontFamily: fonts.regular, fontSize: 16 },
 })
 
 export const formatTimeAgo = (timestamp: number | string) => {
