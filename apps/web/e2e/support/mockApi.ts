@@ -185,6 +185,8 @@ export const installApiMocks = async (page: Page, { admin = false } = {}) => {
     const { pathname } = url
     const method = request.method().toUpperCase()
 
+    if (pathname === '/api/sign-in-options' && method === 'GET') return json(route, { google: false })
+
     if (pathname.startsWith('/api/auth/')) {
       if (pathname.includes('sign-in') || pathname.includes('sign-up')) {
         signedIn = true

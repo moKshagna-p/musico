@@ -46,6 +46,7 @@ export default function Auth() {
 
   const signInWithGoogle = async () => {
     setError('')
+    setOfferLink(false)
     setGooglePending(true)
     try {
       const result = await authClient.signIn.social({ provider: 'google', callbackURL: '/auth', errorCallbackURL: '/auth' })
