@@ -7,6 +7,7 @@ import PageTransition from '../components/ui/PageTransition.jsx'
 import RatingStars from '../components/ui/RatingStars.jsx'
 import ReviewInput from '../components/review/ReviewInput.jsx'
 import ReviewsList from '../components/review/ReviewsList.jsx'
+import AlbumRow from '../components/album/AlbumRow.jsx'
 import StreamingLinks from '../components/album/StreamingLinks.jsx'
 import BackButton from '../components/ui/BackButton.jsx'
 import ArtistName from '../components/ui/ArtistName.jsx'
@@ -16,7 +17,7 @@ import { AlbumDetailsPageSkeleton, TrackRowsSkeleton } from '../components/ui/Pa
 import { useAuth } from '../hooks/useAuth.js'
 import { useLists } from '../hooks/useLists.js'
 import { useRatings } from '../hooks/useRatings.js'
-import { getReleaseDetails, getStreamingLinks } from '../services/discogsService.js'
+import { getReleaseDetails, getSimilarAlbums, getStreamingLinks } from '../services/discogsService.js'
 import { saveMyReview } from '../services/socialService.js'
 import {
   formatDuration,
@@ -69,6 +70,13 @@ const AlbumDetails = () => {
   // Keep the card's cover so the art the browser already has isn't swapped and downloaded again.
   const album = useMemo(() => (data && seed?.cover ? { ...data, cover: seed.cover } : data), [data, seed])
 
+  const { data: similar } = useQuery({
+    queryKey: ['similar-albums', albumId],
+    queryFn: ({ signal }) => getSimilarAlbums(albumId, signal),
+    enabled: Boolean(album && !loadingTracks),
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  })
   const artist = album?.artists?.[0]
   const { data: directLinks } = useQuery({
     queryKey: ['streaming-links', artist, album?.name],
@@ -472,6 +480,15 @@ const AlbumDetails = () => {
           {isSignedIn && <ReviewsList refreshKey={reviewKey} albumId={album.id} />}
         </section>
       </div>
+      {similar?.length > 0 && (
+        <div className="mt-16">
+          <AlbumRow
+            title="Similar albums"
+            albums={similar}
+            onSelect={(id, album) => navigate(`/album/${id}`, { state: { album } })}
+          />
+        </div>
+      )}
     </PageTransition>
   )
 }

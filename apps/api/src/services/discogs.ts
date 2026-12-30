@@ -27,17 +27,11 @@ const RELEASE_CACHE_WINDOW = DISCOGS_CACHE_MAX_AGE_MS
 const SEARCH_DB_CACHE_WINDOW = env.SEARCH_CACHE_TTL_MS
 const FEATURED_REFRESH_SIZE = 50
 const FEATURED_DETAIL_HYDRATION_LIMIT = env.FEATURED_DETAIL_HYDRATION_LIMIT
-const SEARCH_CACHE_VERSION = 'v10'
+const SEARCH_CACHE_VERSION = 'v11'
 const SEARCH_RESULTS_PER_PAGE = 50
-const SEARCH_MAX_PAGES = env.SEARCH_MAX_PAGES
-const SEARCH_QUERY_PAGES = env.SEARCH_QUERY_PAGES
-const SEARCH_MIN_RESULTS_BEFORE_PAGING = env.SEARCH_MIN_RESULTS_BEFORE_PAGING
-const SEARCH_ARTIST_CANDIDATE_LIMIT = 3
 const SMART_SEARCH_RESULT_LIMIT = 12
-const EXPANDED_SEARCH_RESULT_LIMIT = 60
-const SMART_SEARCH_PRIMARY_LIMIT = 6
-const SMART_SEARCH_STRONG_MATCH_THRESHOLD = 0.72
 const SMART_SEARCH_CLOSE_MATCH_THRESHOLD = 0.56
+const MAX_SEARCH_PAGE_SIZE = 60
 const DISCOGS_MIN_REQUEST_INTERVAL_MS = env.DISCOGS_MIN_REQUEST_INTERVAL_MS
 const DISCOGS_MAX_RETRIES = env.DISCOGS_MAX_RETRIES
 const DISCOGS_REQUEST_TIMEOUT_MS = env.DISCOGS_REQUEST_TIMEOUT_MS
@@ -51,13 +45,9 @@ const releaseMemoryCache = new LRUCache<string, ReleaseDetails>({
 // ── Request deduplication Map ──
 const releaseRequestsInFlight = new Map<string, Promise<ReleaseDetails>>()
 
-type RankedSearchBatch = {
-  data: ReleaseSummary[]
-  bestMatchScore: number
-  total: number
-}
-
-const searchRefreshInFlight = new Map<string, Promise<RankedSearchBatch>>()
+type SearchCounts = { masters: number; releases: number }
+type SearchBatch = { data: ReleaseSummary[]; counts: SearchCounts }
+const searchRefreshInFlight = new Map<string, Promise<SearchBatch>>()
 let discogsNextRequestAt = 0
 
 const HEADERS: Record<string, string> = {
@@ -593,29 +583,6 @@ const hydrateReleasesWithDetails = async (releases: ReleaseSummary[]) => {
   )
 }
 
-const sortReleasedAlbumsChronologically = (releases: ReleaseSummary[], preferredArtists: string[] = []) => {
-  const preferred = preferredArtists.map((artist) => normalizeCacheQuery(artist))
-  const getArtistRank = (release: ReleaseSummary) => {
-    const primaryArtist = normalizeCacheQuery(release.artists?.[0] ?? '')
-    const index = preferred.indexOf(primaryArtist)
-    return index === -1 ? Number.MAX_SAFE_INTEGER : index
-  }
-
-  return [...releases].sort((a, b) => {
-    const rankDiff = getArtistRank(a) - getArtistRank(b)
-    if (rankDiff !== 0) return rankDiff
-
-    const yearA = Number(a.releaseYear ?? 0)
-    const yearB = Number(b.releaseYear ?? 0)
-    if (yearA !== yearB) return yearA - yearB
-
-    const nameDiff = (a.name ?? '').localeCompare(b.name ?? '')
-    if (nameDiff !== 0) return nameDiff
-
-    return (a.artists?.[0] ?? '').localeCompare(b.artists?.[0] ?? '')
-  })
-}
-
 const mapDiscogsSearchResults = (results: any[]): ReleaseSummary[] =>
   results
     .map((entry: any) => {
@@ -815,22 +782,7 @@ const fetchFuzzySuggestions = async (sourceQuery: string): Promise<string | null
 
 const toNormalizedTokens = (value: string) => normalizeSearchValue(value).split(' ').filter(Boolean)
 
-const countGenreMatches = (seedGenres: Set<string>, release: ReleaseSummary) => {
-  if (!seedGenres.size || !release.genres?.length) return 0
-  const normalizedGenres = release.genres.map((genre) => normalizeSearchValue(genre)).filter(Boolean)
-  return normalizedGenres.reduce((count, genre) => (seedGenres.has(genre) ? count + 1 : count), 0)
-}
-
-type ScoredRelease = {
-  release: ReleaseSummary
-  intentScore: number
-  rankScore: number
-  isExactNameMatch: boolean
-  isExactArtistMatch: boolean
-  isExactArtistAlbumMatch: boolean
-}
-
-const scoreReleaseAgainstQuery = (release: ReleaseSummary, sourceQuery: string): ScoredRelease => {
+const scoreReleaseAgainstQuery = (release: ReleaseSummary, sourceQuery: string) => {
   const normalizedQuery = normalizeSearchValue(sourceQuery)
   const queryTokens = toNormalizedTokens(sourceQuery)
   const normalizedName = normalizeSearchValue(release.name ?? '')
@@ -885,9 +837,7 @@ const scoreReleaseAgainstQuery = (release: ReleaseSummary, sourceQuery: string):
     release,
     intentScore: Math.max(0, Number(intentScore.toFixed(4))),
     rankScore: Number(rankScore.toFixed(4)),
-    isExactNameMatch: exactName,
-    isExactArtistMatch: exactArtist,
-    isExactArtistAlbumMatch: exactArtistAlbum,
+    exact: exactName || exactArtist || exactArtistAlbum,
   }
 }
 
@@ -895,86 +845,15 @@ export const buildSmartSearchResults = (
   releases: ReleaseSummary[],
   sourceQuery: string,
   limit = SMART_SEARCH_RESULT_LIMIT,
-): RankedSearchBatch => {
-  const safeLimit = Math.min(Math.max(Math.round(limit), 1), EXPANDED_SEARCH_RESULT_LIMIT)
+) => {
   const ranked = dedupeByReleaseId(releases)
     .map((release) => scoreReleaseAgainstQuery(release, sourceQuery))
-    .filter((entry) => entry.intentScore > 0)
-    .sort((a, b) => {
-      const intentDiff = b.intentScore - a.intentScore
-      if (intentDiff !== 0) return intentDiff
-      const rankDiff = b.rankScore - a.rankScore
-      if (rankDiff !== 0) return rankDiff
-      return releaseScore(b.release) - releaseScore(a.release)
-    })
-
-  const bestMatchScore = ranked[0]?.intentScore ?? 0
-
-  const exactMatches = ranked.filter(
-    (entry) => entry.isExactNameMatch || entry.isExactArtistMatch || entry.isExactArtistAlbumMatch,
-  )
-  if (exactMatches.length > safeLimit) {
-    return {
-      data: exactMatches.slice(0, safeLimit).map((entry) => entry.release),
-      bestMatchScore,
-      total: exactMatches.length,
-    }
-  }
-
-  const selected = new Map<string, ReleaseSummary>()
-  exactMatches.forEach((entry) => {
-    selected.set(entry.release.id, entry.release)
-  })
-
-  const remainingRanked = ranked.filter((entry) => !selected.has(entry.release.id))
-
-  const strongPrimary = remainingRanked.filter((entry) => entry.intentScore >= SMART_SEARCH_STRONG_MATCH_THRESHOLD)
-  const closePrimary = remainingRanked.filter((entry) => entry.intentScore >= SMART_SEARCH_CLOSE_MATCH_THRESHOLD)
-  const primaryPool = strongPrimary.length ? strongPrimary : closePrimary.length ? closePrimary : remainingRanked
-  const primarySlots = Math.max(0, Math.min(SMART_SEARCH_PRIMARY_LIMIT, safeLimit) - selected.size)
-  const primary = primaryPool.slice(0, primarySlots)
-  primary.forEach((entry) => {
-    selected.set(entry.release.id, entry.release)
-  })
-
-  const seedGenres = new Set(
-    primary
-      .flatMap((entry) => entry.release.genres ?? [])
-      .map((genre) => normalizeSearchValue(genre))
-      .filter(Boolean),
-  )
-
-  const similar = remainingRanked
-    .filter((entry) => !selected.has(entry.release.id))
-    .map((entry) => ({
-      ...entry,
-      genreMatches: countGenreMatches(seedGenres, entry.release),
-    }))
-    .filter((entry) => entry.genreMatches > 0 || entry.intentScore >= SMART_SEARCH_CLOSE_MATCH_THRESHOLD)
-    .sort((a, b) => {
-      const genreDiff = b.genreMatches - a.genreMatches
-      if (genreDiff !== 0) return genreDiff
-      const rankDiff = b.rankScore - a.rankScore
-      if (rankDiff !== 0) return rankDiff
-      return releaseScore(b.release) - releaseScore(a.release)
-    })
-
-  for (const entry of similar) {
-    if (selected.size >= safeLimit) break
-    selected.set(entry.release.id, entry.release)
-  }
-
-  if (selected.size < safeLimit) {
-    for (const entry of remainingRanked) {
-      if (selected.size >= safeLimit) break
-      if (selected.has(entry.release.id)) continue
-      selected.set(entry.release.id, entry.release)
-    }
-  }
+    .sort((a, b) => Number(b.exact) - Number(a.exact) || b.intentScore - a.intentScore ||
+      b.rankScore - a.rankScore || releaseScore(b.release) - releaseScore(a.release))
 
   return {
-    data: Array.from(selected.values()).slice(0, safeLimit),
-    bestMatchScore,
+    data: ranked.slice(0, limit).map((entry) => entry.release),
+    bestMatchScore: ranked[0]?.intentScore ?? 0,
     total: ranked.length,
   }
 }
@@ -993,75 +872,6 @@ const extractMasterAlbum = (entry: any) => {
   if (typeof entry?.title !== 'string') return ''
   if (!entry.title.includes(' - ')) return stripDiscogsDisambiguation(entry.title)
   return stripDiscogsDisambiguation(entry.title.split(' - ').slice(1).join(' - ').trim())
-}
-
-const inferArtistCandidates = (entries: any[], sourceQuery: string) => {
-  const normalizedQuery = normalizeSearchValue(sourceQuery)
-  const scores = new Map<string, number>()
-
-  for (const entry of entries) {
-    const artist = extractMasterArtist(entry)
-    if (!artist) continue
-    const album = extractMasterAlbum(entry)
-    const normalizedArtist = normalizeSearchValue(artist)
-    const normalizedAlbum = normalizeSearchValue(album)
-    let score = 0
-
-    if (normalizedArtist === normalizedQuery) score += 140
-    else if (normalizedArtist.startsWith(normalizedQuery) || normalizedQuery.startsWith(normalizedArtist)) score += 95
-    else if (normalizedArtist.includes(normalizedQuery) || normalizedQuery.includes(normalizedArtist)) score += 70
-
-    if (normalizedAlbum === normalizedQuery) score += 120
-    else if (normalizedAlbum.includes(normalizedQuery) || normalizedQuery.includes(normalizedAlbum)) score += 85
-
-    score += Math.min(Number(entry?.community?.have ?? 0) / 1000, 15)
-    score += Math.min(Number(entry?.community?.want ?? 0) / 2000, 8)
-
-    if (score <= 0) continue
-    const current = scores.get(artist) ?? 0
-    scores.set(artist, current + score)
-  }
-
-  return Array.from(scores.entries())
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, SEARCH_ARTIST_CANDIDATE_LIMIT)
-    .map(([artist]) => artist)
-}
-
-const fetchAllSearchPages = async (
-  params: Record<string, string | number | undefined>,
-  maxPages = SEARCH_MAX_PAGES,
-  minResultsBeforePaging = SEARCH_MIN_RESULTS_BEFORE_PAGING,
-) => {
-  const firstPage = await requestDiscogs('/database/search', {
-    ...params,
-    per_page: SEARCH_RESULTS_PER_PAGE,
-    page: 1,
-  })
-  const firstResults = Array.isArray(firstPage?.results) ? firstPage.results : []
-  if (firstResults.length >= minResultsBeforePaging) return firstResults
-
-  const totalPages = Math.max(
-    1,
-    Math.min(Number(firstPage?.pagination?.pages ?? 1) || 1, Math.max(1, maxPages)),
-  )
-  if (totalPages <= 1) return firstResults
-
-  const results = [...firstResults]
-  for (let page = 2; page <= totalPages; page += 1) {
-    const nextPage = await requestDiscogs('/database/search', {
-      ...params,
-      per_page: SEARCH_RESULTS_PER_PAGE,
-      page,
-    })
-    const nextResults = Array.isArray(nextPage?.results) ? nextPage.results : []
-    if (nextResults.length) {
-      results.push(...nextResults)
-    }
-    if (results.length >= minResultsBeforePaging) break
-  }
-
-  return results
 }
 
 const getIsoWeekNumber = (date: Date) => {
@@ -1196,54 +1006,62 @@ const upsertSearchCache = async (queryHash: string, normalizedQuery: string, pay
     })
 }
 
-const refreshSearchQuery = async (queryHash: string, normalizedQuery: string, sourceQuery: string): Promise<RankedSearchBatch> => {
-  const existing = searchRefreshInFlight.get(queryHash)
+// Page both catalogs independently. A master and a pressing can share a numeric ID.
+const fetchCatalogPage = async (q: string, type: 'master' | 'release', page: number, total?: number) => {
+  const start = (page - 1) * SEARCH_RESULTS_PER_PAGE
+  if (total != null && start >= total) return { results: [], total }
+  const response = await requestDiscogs('/database/search', { q, type, page, per_page: SEARCH_RESULTS_PER_PAGE })
+  if (!Array.isArray(response?.results)) throw new Error('Invalid Discogs search response')
+  const results: { master_id?: number }[] = response.results
+  const pages = Number(response.pagination?.pages)
+  const items = Number(response.pagination?.items)
+  const count = Number.isSafeInteger(items) && items >= start + results.length
+    ? items : Number.isSafeInteger(pages) && pages > page ? pages * SEARCH_RESULTS_PER_PAGE : start + results.length
+  return { results, total: count }
+}
+
+const loadSearchBatch = async (query: string, page = 1, counts?: SearchCounts): Promise<SearchBatch> => {
+  // User queries reject control characters, so page keys cannot collide with literal searches.
+  const key = (page === 1 ? '' : `\u001f${page}:`) + normalizeCacheQuery(query)
+  const hash = createQueryHash(key)
+  const cached = await getCachedSearch(hash, key)
+  // Keep the stored album array readable by homepage jobs. Only the first row carries paging metadata.
+  const first = cached?.payload[0] as (ReleaseSummary & { searchCounts?: SearchCounts }) | undefined
+  const stored = toReleaseSummaryArray(cached?.payload)
+  const fallback = { data: stored, counts: first?.searchCounts ?? { masters: stored.length, releases: 0 } }
+  if (first?.searchCounts && shouldServeStoredSearchCache(cached)) return fallback
+
+  const existing = searchRefreshInFlight.get(hash)
   if (existing) return existing
-
-  const refreshPromise = (async () => {
-    const queryResults = await fetchAllSearchPages(
-      {
-        q: sourceQuery,
-        type: 'master',
-        format: 'album',
-      },
-      SEARCH_QUERY_PAGES,
-      SMART_SEARCH_RESULT_LIMIT,
-    )
-
-    const artistCandidates = inferArtistCandidates(queryResults, sourceQuery)
-    const artistScopedBatches = await Promise.all(
-      artistCandidates.slice(0, SEARCH_ARTIST_CANDIDATE_LIMIT).map((artist) =>
-        fetchAllSearchPages(
-          {
-            artist,
-            type: 'master',
-            format: 'album',
-          },
-          Math.min(2, SEARCH_MAX_PAGES),
-          SMART_SEARCH_RESULT_LIMIT,
-        ),
-      ),
-    )
-
-    const normalized = mapDiscogsCatalogResults([...queryResults, ...artistScopedBatches.flat()])
-    const curated = dedupeReleasedAlbums(normalized).filter((release) => {
-      const albumType = (release.albumType ?? '').toLowerCase()
-      // Broaden filter to catch things labeled slightly differently but still likely albums
-      return albumType.includes('album') || albumType.includes('lp') || albumType === 'release' || !albumType
-    })
-
-    const rankedChronological = dedupeByReleaseId(sortReleasedAlbumsChronologically(curated, artistCandidates))
-    const expanded = buildSmartSearchResults(rankedChronological, sourceQuery, EXPANDED_SEARCH_RESULT_LIMIT)
-
-    if (expanded.data.length) await upsertSearchCache(queryHash, normalizedQuery, expanded.data)
-    return expanded
+  const refresh = (async () => {
+    try {
+      const masters = await fetchCatalogPage(query, 'master', page, counts?.masters)
+      const releases = await fetchCatalogPage(query, 'release', page, counts?.releases)
+      const catalog = [
+        ...mapDiscogsCatalogResults(masters.results),
+        ...mapDiscogsCatalogResults(releases.results.filter(item => !item.master_id), 'r'),
+      ]
+      // Keep individual pressings reachable without crowding out distinct albums.
+      const editions = releases.results.filter(item => item.master_id)
+      const data = [
+        ...buildSmartSearchResults(catalog, query, catalog.length).data,
+        ...mapDiscogsCatalogResults(editions, 'r'),
+      ]
+      if (!data.length && stored.length) return fallback
+      const totals = { masters: masters.total, releases: releases.total }
+      if (data.length) {
+        const head = { ...data[0], searchCounts: totals }
+        await upsertSearchCache(hash, key, [head, ...data.slice(1)])
+      }
+      return { data, counts: totals }
+    } catch (error) {
+      if (!stored.length) throw error
+      console.warn('[search] refresh failed; serving stored results', error instanceof Error ? error.message : String(error))
+      return fallback
+    }
   })()
-
-  searchRefreshInFlight.set(queryHash, refreshPromise)
-  return refreshPromise.finally(() => {
-    searchRefreshInFlight.delete(queryHash)
-  })
+  searchRefreshInFlight.set(hash, refresh)
+  return refresh.finally(() => searchRefreshInFlight.delete(hash))
 }
 
 export interface SearchResult {
@@ -1262,42 +1080,37 @@ type SearchOptions = {
 const clampSearchLimit = (value: unknown) => {
   const numeric = Number(value)
   if (!Number.isFinite(numeric)) return SMART_SEARCH_RESULT_LIMIT
-  return Math.min(Math.max(Math.round(numeric), 1), EXPANDED_SEARCH_RESULT_LIMIT)
+  return Math.min(Math.max(Math.round(numeric), 1), MAX_SEARCH_PAGE_SIZE)
 }
 
-const clampSearchOffset = (value: unknown) => {
-  const numeric = Number(value)
-  if (!Number.isFinite(numeric)) return 0
-  return Math.min(Math.max(Math.round(numeric), 0), EXPANDED_SEARCH_RESULT_LIMIT - 1)
+const pageSearchBatch = async (query: string, first: SearchBatch, limit: number, offset: number): Promise<SearchResult> => {
+  const { masters, releases } = first.counts
+  const total = masters + releases
+  if (offset >= total) return { data: [], total, hasMore: false, nextOffset: null }
+
+  // Each paired page consumes up to 50 entries from each catalog until one runs out.
+  const consumed = (pages: number) => Math.min(masters, pages * SEARCH_RESULTS_PER_PAGE) +
+    Math.min(releases, pages * SEARCH_RESULTS_PER_PAGE)
+  // The offset must fit both the combined capacity and the larger catalog after the smaller ends.
+  const page = 1 + Math.max(
+    Math.floor(offset / (2 * SEARCH_RESULTS_PER_PAGE)),
+    Math.floor((offset - Math.min(masters, releases)) / SEARCH_RESULTS_PER_PAGE),
+  )
+  const batch = page === 1 ? first : await loadSearchBatch(query, page, first.counts)
+  const start = offset - consumed(page - 1)
+  const data = batch.data.slice(start, start + limit)
+  const next = start + data.length >= batch.data.length ? consumed(page) : offset + data.length
+  return { data, total, hasMore: next < total, nextOffset: next < total ? next : null }
 }
 
-const pageSearchBatch = (batch: RankedSearchBatch, limit: number, offset: number): SearchResult => {
-  const total = batch.total || batch.data.length
-  const data = batch.data.slice(offset, offset + limit)
-  const nextOffset = offset + data.length
-
-  return {
-    data,
-    hasMore: nextOffset < total && nextOffset < EXPANDED_SEARCH_RESULT_LIMIT,
-    nextOffset: nextOffset < total && nextOffset < EXPANDED_SEARCH_RESULT_LIMIT ? nextOffset : null,
-    total,
+// Editions follow ranked albums, so a close match can occur anywhere in the batch.
+const searchMatchScore = (batch: SearchBatch, query: string) => {
+  let best = 0
+  for (const release of batch.data) {
+    best = Math.max(best, scoreReleaseAgainstQuery(release, query).intentScore)
+    if (best >= SMART_SEARCH_CLOSE_MATCH_THRESHOLD) break
   }
-}
-
-const loadSearchBatch = async (query: string) => {
-  const key = normalizeCacheQuery(query)
-  const hash = createQueryHash(key)
-  const cached = await getCachedSearch(hash, key)
-  const fromCache = () => buildSmartSearchResults(toReleaseSummaryArray(cached?.payload), query, EXPANDED_SEARCH_RESULT_LIMIT)
-  if (shouldServeStoredSearchCache(cached)) return fromCache()
-  try {
-    const refreshed = await refreshSearchQuery(hash, key, query)
-    return !refreshed.data.length && cached ? fromCache() : refreshed
-  } catch (error) {
-    if (!cached) throw error
-    console.warn('[search] refresh failed; serving stored results', error instanceof Error ? error.message : String(error))
-    return fromCache()
-  }
+  return best
 }
 
 export const searchReleases = async (query: string, options: SearchOptions = {}): Promise<SearchResult> => {
@@ -1305,34 +1118,94 @@ export const searchReleases = async (query: string, options: SearchOptions = {})
   if (!trimmed) return { data: [] }
 
   const limit = clampSearchLimit(options.limit)
-  const offset = clampSearchOffset(options.offset)
+  const offset = Math.max(0, Math.floor(Number(options.offset) || 0))
 
   try {
     const results = await loadSearchBatch(trimmed)
-
-    if (results.data.length && results.bestMatchScore >= SMART_SEARCH_CLOSE_MATCH_THRESHOLD) {
-      return pageSearchBatch(results, limit, offset)
-    }
-
-    // ─── Fuzzy fallback: try to find an approximate match ────────────
-    try {
-      const corrected = await fetchFuzzySuggestions(trimmed)
-      if (corrected && normalizeSearchValue(corrected) !== normalizeSearchValue(trimmed)) {
-        const correctedResults = await loadSearchBatch(corrected)
-        if (correctedResults.data.length && correctedResults.bestMatchScore > results.bestMatchScore) {
-          return { ...pageSearchBatch(correctedResults, limit, offset), correctedQuery: corrected }
+    const score = searchMatchScore(results, trimmed)
+    if (score < SMART_SEARCH_CLOSE_MATCH_THRESHOLD) {
+      try {
+        const corrected = await fetchFuzzySuggestions(trimmed)
+        if (corrected && normalizeSearchValue(corrected) !== normalizeSearchValue(trimmed)) {
+          const correctedResults = await loadSearchBatch(corrected)
+          if (searchMatchScore(correctedResults, corrected) > score) {
+            return { ...await pageSearchBatch(corrected, correctedResults, limit, offset), correctedQuery: corrected }
+          }
         }
+      } catch (error) {
+        if (!results.data.length) throw error
+        console.warn('[search] suggestions unavailable', error instanceof Error ? error.message : String(error))
       }
-    } catch (error) {
-      if (!results.data.length) throw error
-      console.warn('[search] suggestions unavailable', error instanceof Error ? error.message : String(error))
     }
-
-    return pageSearchBatch(results, limit, offset)
+    return await pageSearchBatch(trimmed, results, limit, offset)
   } catch (error) {
     console.error('[search] refresh failed', error instanceof Error ? error.message : String(error))
     throw new Error('Search unavailable right now. Please try again shortly.')
   }
+}
+
+// Discogs summaries merge genres and styles. A shared style is more specific than "Rock".
+const broadGenres = new Set([
+  'blues', 'brass military', 'children s', 'classical', 'electronic', 'folk world country',
+  'funk soul', 'hip hop', 'jazz', 'latin', 'non music', 'pop', 'reggae', 'rock', 'stage screen',
+])
+const tagWeight = (tag: string) => broadGenres.has(tag) ? 1 : 3
+const candidateCache = new LRUCache<string, ReleaseSummary[]>({ max: 100, ttl: 1000 * 60 * 30 })
+
+export const rankSimilarAlbums = (seed: ReleaseSummary, candidates: ReleaseSummary[]) => {
+  const tags = new Set(seed.genres.map(normalizeSearchValue).filter(Boolean))
+  const artist = normalizeSearchValue(seed.artists[0])
+  const ranked = dedupeReleasedAlbums(candidates)
+    .filter(album => album.id !== seed.id && !(normalizeSearchValue(album.artists[0]) === artist &&
+      cleanAlbumName(album) === cleanAlbumName(seed)))
+    .map(album => {
+      const other = new Set(album.genres.map(normalizeSearchValue).filter(Boolean))
+      let shared = 0
+      let union = 0
+      for (const tag of new Set([...tags, ...other])) {
+        union += tagWeight(tag)
+        if (tags.has(tag) && other.has(tag)) shared += tagWeight(tag)
+      }
+      const sameArtist = artist && artist === normalizeSearchValue(album.artists[0])
+      const distance = seed.releaseYear && album.releaseYear ? Math.abs(seed.releaseYear - album.releaseYear) : Infinity
+      const score = shared / (union || 1) + (sameArtist ? 0.1 : 0) + 0.1 / (1 + distance / 5)
+      return { album, score, related: shared > 0 || sameArtist }
+    })
+    .filter(entry => entry.related)
+    .sort((a, b) => b.score - a.score || b.album.popularity - a.album.popularity)
+
+  const seen = new Set<string>()
+  return ranked.filter(({ album }) => {
+    const key = normalizeSearchValue(album.artists[0])
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  }).slice(0, 6).map(entry => entry.album)
+}
+
+export const getSimilarAlbums = async (id: string) => {
+  const seed = await getReleaseDetails(id)
+  const style = seed.genres.find(tag => !broadGenres.has(normalizeSearchValue(tag)))
+  const genre = seed.genres.find(tag => broadGenres.has(normalizeSearchValue(tag)))
+  const filters = []
+  if (style) filters.push({ genre, style })
+  if (genre) filters.push({ genre })
+  if (!filters.length && seed.artists[0] && seed.artists[0] !== 'Unknown Artist') filters.push({ artist: seed.artists[0] })
+  for (const filter of filters) {
+    const key = JSON.stringify(filter)
+    let candidates = candidateCache.get(key)
+    if (!candidates) {
+      const response = await requestDiscogs('/database/search', {
+        ...filter, type: 'master', format: 'album', per_page: SEARCH_RESULTS_PER_PAGE,
+        sort: 'have', sort_order: 'desc',
+      })
+      candidates = mapDiscogsCatalogResults(response.results)
+      if (candidates.length) candidateCache.set(key, candidates)
+    }
+    const similar = rankSimilarAlbums(seed, candidates)
+    if (similar.length) return similar
+  }
+  return []
 }
 
 export const getReleaseDetails = async (releaseId: string): Promise<ReleaseDetails> => {

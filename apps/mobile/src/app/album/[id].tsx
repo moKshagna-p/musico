@@ -5,11 +5,11 @@ import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react'
 import { StyleSheet, TextInput, useWindowDimensions, View } from 'react-native'
 import Animated, { FadeIn, FadeInDown, LinearTransition } from 'react-native-reanimated'
 
-import { getRelease, getStreamingLinks, searchStreamingLinks, type Album } from '@/lib/api'
+import { getRelease, getSimilarAlbums, getStreamingLinks, searchStreamingLinks, type Album } from '@/lib/api'
 import { formatDuration } from '@/lib/duration'
 import { useAuth, useMe } from '@/lib/state'
-import { ALBUM_SLEEVE, Billboard } from '@/ui/album'
-import { ArtistName, Display, Muted, Pill, Press, RatingStars, Skeleton, StreamingLinks, T, scalesUp } from '@/ui/kit'
+import { ALBUM_SLEEVE, AlbumGrid, Billboard } from '@/ui/album'
+import { ArtistName, Display, Muted, Pill, Press, RatingStars, SectionHeading, Skeleton, StreamingLinks, T, scalesUp } from '@/ui/kit'
 import { flyHome, land } from '@/ui/morph'
 import { Reviews } from '@/ui/reviews'
 import { Screen } from '@/ui/Screen'
@@ -48,6 +48,13 @@ export default function AlbumScreen() {
   // Keep the card's cover so the art already on screen isn't swapped and downloaded again.
   const album = useMemo(() => (release.data && seed?.cover ? { ...release.data, cover: seed.cover } : release.data), [release.data, seed])
   const loadingTracks = release.isPlaceholderData
+  const similar = useQuery({
+    queryKey: ['similar-albums', id],
+    queryFn: () => getSimilarAlbums(id),
+    enabled: Boolean(album && !loadingTracks),
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  })
   const artist = album?.artists?.[0]
   const { data: directLinks } = useQuery({
     queryKey: ['streaming-links', artist, album?.name],
@@ -165,6 +172,12 @@ export default function AlbumScreen() {
 
         <ListsPanel album={album} signedIn={signedIn} />
         <View style={{ marginTop: 16 }}><Reviews album={album} signedIn={signedIn} /></View>
+        {similar.data?.length ? (
+          <View>
+            <SectionHeading title="Similar albums" />
+            <AlbumGrid albums={similar.data} inset={false} />
+          </View>
+        ) : null}
       </View> : null}
     </Screen>
   )

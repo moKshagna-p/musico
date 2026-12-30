@@ -90,6 +90,9 @@ export const searchReleases = async (q: string, offset = 0) => {
   }
 }
 
+export const getSimilarAlbums = async (id: string) =>
+  (await api<{ data: Album[] }>(`/api/releases/${encodeURIComponent(id)}/similar`)).data
+
 export const getRelease = (id: string) => api<Album>(`/api/releases/${encodeURIComponent(id)}`)
 
 export const getStreamingLinks = async (artist: string, album: string) =>
