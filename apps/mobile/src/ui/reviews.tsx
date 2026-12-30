@@ -333,7 +333,7 @@ export const Reviews = ({ album, signedIn }: { album: Album; signedIn: boolean }
               <Pill label="Retry" icon="refresh-cw" onPress={() => mine.refetch()} />
             </View>
           ) : (
-            <Skeleton style={{ height: 150, borderRadius: 16 }} />
+            <Muted>Checking for your saved review…</Muted>
           )}
           {reviews.isLoading ? <ActivityIndicator color={colors.paper} style={{ marginTop: 24 }} /> : null}
           {reviews.isError && !items.length ? (
@@ -348,7 +348,7 @@ export const Reviews = ({ album, signedIn }: { album: Album; signedIn: boolean }
               <Pill label={reviews.isFetchingNextPage ? 'Loading' : 'Load more reviews'} onPress={() => reviews.fetchNextPage()} />
             </View>
           ) : null}
-          {!reviews.isLoading && !reviews.isError && !items.length ? <Muted style={{ marginTop: 24 }}>No reviews yet. Be the first to write one.</Muted> : null}
+          {reviews.isSuccess && !items.length ? <Muted style={{ marginTop: 24 }}>No reviews yet. Be the first to write one.</Muted> : null}
         </View>
       )}
     </View>

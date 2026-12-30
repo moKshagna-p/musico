@@ -405,3 +405,17 @@ test('similar albums use the seed genre and style and return navigable master ID
     globalThis.fetch = original
   }
 })
+
+test('hybrid ranking rewards shared listeners, credits and discovery without promoting unrelated records', () => {
+  const seed = { id: 'm:1', name: 'Seed', artists: ['A', 'Guest'], genres: ['Rock'], releaseYear: 2020 }
+  const popular = { ...seed, id: 'm:2', artists: ['B'], popularity: 50000 }
+  const rare = { ...seed, id: 'm:3', artists: ['C'], popularity: 100 }
+  const guest = { ...popular, id: 'm:4', artists: ['Guest'] }
+  const other = { ...rare, id: 'm:5', artists: ['D'], genres: ['Jazz'] }
+  const albums = [popular, rare, guest, other]
+  expect(rankSimilarAlbums(seed, albums).map(album => album.id)).toEqual(['m:4', 'm:3', 'm:2'])
+  const scores = new Map([['m:2', 0.8], ['m:5', 0.5]])
+  expect(rankSimilarAlbums(seed, albums, scores).map(album => album.id)).toEqual(['m:2', 'm:4', 'm:3', 'm:5'])
+  const related = { ...other, id: 'm:6', name: 'Related', genres: ['Rock'] }
+  expect(rankSimilarAlbums(seed, [rare, related, other], scores).map(album => album.id)).toEqual(['m:6', 'm:3'])
+})

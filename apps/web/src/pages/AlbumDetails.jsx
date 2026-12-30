@@ -70,10 +70,10 @@ const AlbumDetails = () => {
   // Keep the card's cover so the art the browser already has isn't swapped and downloaded again.
   const album = useMemo(() => (data && seed?.cover ? { ...data, cover: seed.cover } : data), [data, seed])
 
-  const { data: similar } = useQuery({
+  const { data: similar, isPending: loadingSimilar } = useQuery({
     queryKey: ['similar-albums', albumId],
     queryFn: ({ signal }) => getSimilarAlbums(albumId, signal),
-    enabled: Boolean(album && !loadingTracks),
+    enabled: Boolean(albumId),
     staleTime: 5 * 60 * 1000,
     retry: false,
   })
@@ -222,10 +222,22 @@ const AlbumDetails = () => {
     else navigate('/discover')
   }
 
+  const similarSection = (loadingSimilar || similar?.length > 0) && (
+    <div className="mt-16" aria-busy={loadingSimilar}>
+      <AlbumRow
+        title="Similar albums"
+        albums={similar}
+        loading={loadingSimilar}
+        onSelect={(id, album) => navigate(`/album/${id}`, { state: { album } })}
+      />
+    </div>
+  )
+
   if (loading) {
     return (
       <PageTransition bleed>
         <AlbumDetailsPageSkeleton />
+        {similarSection}
       </PageTransition>
     )
   }
@@ -477,18 +489,10 @@ const AlbumDetails = () => {
             </p>
           )}
 
-          {isSignedIn && <ReviewsList refreshKey={reviewKey} albumId={album.id} />}
+          {isSignedIn && <ReviewsList key={album.id} refreshKey={reviewKey} albumId={album.id} />}
         </section>
       </div>
-      {similar?.length > 0 && (
-        <div className="mt-16">
-          <AlbumRow
-            title="Similar albums"
-            albums={similar}
-            onSelect={(id, album) => navigate(`/album/${id}`, { state: { album } })}
-          />
-        </div>
-      )}
+      {similarSection}
     </PageTransition>
   )
 }
