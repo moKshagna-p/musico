@@ -1,5 +1,5 @@
 import { Elysia, t } from 'elysia'
-import { getReleaseDetails } from '../services/discogs'
+import { getReleaseDetails, getSimilarAlbums } from '../services/discogs'
 import { attachMusicoCommunityStats } from '../core/utils'
 import { attachHdCovers } from '../services/albumArtwork'
 import { attachDiscLabels, lookUpDiscLabelsLater } from '../services/discLabels'
@@ -120,6 +120,22 @@ export const albumRoutes = new Elysia({ prefix: '/api' })
       artist: t.String({ minLength: 1, maxLength: 200 }),
       album: t.String({ minLength: 1, maxLength: 300 }),
     }),
+  })
+  .get('/releases/:id/similar', async ({ params, set }) => {
+    const id = readIdentifier(params.id)
+    if (!id || !/^(?:[mr]:)?[0-9]+$/.test(id)) {
+      set.status = 400
+      return { error: 'Invalid release id.' }
+    }
+    try {
+      const data = await attachMusicoCommunityStats(await getSimilarAlbums(id))
+      set.headers['Cache-Control'] = data.length ? 'public, max-age=60, s-maxage=300' : 'no-store'
+      return { data }
+    } catch (error) {
+      console.error('[similar albums] lookup failed', error instanceof Error ? error.message : String(error))
+      set.status = 502
+      return { error: 'Similar albums are unavailable right now.' }
+    }
   })
    .get('/releases/:id', async ({ params, set }) => {
      const releaseId = readIdentifier(params?.id)

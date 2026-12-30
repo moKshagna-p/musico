@@ -7,6 +7,7 @@ const {
   isDiscogsCacheFresh,
   matchesSearchCacheQuery,
   normalizeSearchValue,
+  rankSimilarAlbums,
   requestDiscogs,
   selectStoredSearchCache,
   shouldServeStoredSearchCache,
@@ -243,7 +244,7 @@ test('search refreshes an expired artist catalog, keeps stale data on outages an
       if (params[1] !== 'don toliver') return { rows: [] }
       const now = new Date().toISOString()
       const expires = new Date(scenario === 'fresh' ? Date.now() + 60000 : 0).toISOString()
-      const payload = [{ id: 'm:1', name: 'Octane', artists: ['Don Toliver'], releaseYear: 2026 }]
+      const payload = [{ id: 'm:1', name: 'Octane', artists: ['Don Toliver'], releaseYear: 2026, searchCounts: { masters: 1, releases: 0 } }]
       return { rows: [['old-hash', 'don toliver', payload, expires, now, now, now]] }
     })
     mock.module('./src/core/db.ts', () => ({ db }))
@@ -273,7 +274,7 @@ test('search refreshes an expired artist catalog, keeps stale data on outages an
   const [exitCode, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])
   expect(exitCode, stderr).toBe(0)
   expect(JSON.parse(stdout)).toEqual([
-    ['Octane', 0, 0], ['Octane', 1, 0], ['Octane', 2, 0], ['Nitrous', 4, 1],
+    ['Octane', 0, 0], ['Octane', 1, 0], ['Octane', 3, 0], ['Nitrous', 5, 1],
     ['Nitrous', 'Don Toliver Nitrous'], ['Nitrous', 'Don Toliver Nitrous'], [null, null],
   ])
 })
@@ -297,6 +298,97 @@ test('dated discovery finds standalone releases without treating reissues as new
     expect(calls).toHaveLength(1)
     expect(calls[0].searchParams.get('year')).toBe('2026')
     expect(calls[0].searchParams.has('type')).toBe(false)
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test('search walks unequal catalogs once, including same-title records, EPs and editions beyond 60', async () => {
+  const script = `
+    import { mock } from 'bun:test'
+    import { drizzle } from 'drizzle-orm/pg-proxy'
+    process.env.DISCOGS_MIN_REQUEST_INTERVAL_MS = '1'
+    const rows = new Map()
+    const db = drizzle(async (sql, params) => {
+      if (sql.startsWith('insert')) {
+        rows.set(params[0], params)
+        return { rows: [] }
+      }
+      return { rows: rows.has(params[0]) ? [rows.get(params[0])] : [] }
+    })
+    mock.module('./src/core/db.ts', () => ({ db }))
+    const calls = []
+    globalThis.fetch = async input => {
+      const params = new URL(input).searchParams
+      const type = params.get('type')
+      const page = Number(params.get('page'))
+      const size = Number(params.get('per_page'))
+      const items = type === 'master' ? 64 : 127
+      calls.push(type + page)
+      const results = Array.from({ length: items }, (_, i) => ({
+        id: i + 1, title: 'Band - Same', format: ['EP'], master_id: type === 'release' && i % 2 ? 1 : 0,
+      })).slice((page - 1) * size, page * size)
+      return Response.json({ results, pagination: { items, pages: Math.ceil(items / size) } })
+    }
+    const { searchReleases } = await import('./src/services/discogs.ts')
+    const ids = []
+    let offset = 0
+    for (let i = 0; i < 25; i++) {
+      const result = await searchReleases('Band', { offset, limit: 12 })
+      ids.push(...result.data.map(album => album.id))
+      if (!result.hasMore) break
+      offset = result.nextOffset
+    }
+    console.log(JSON.stringify({ ids, calls }))
+  `
+  const child = Bun.spawn([process.execPath, '--eval', script], {
+    cwd: new URL('../..', import.meta.url).pathname, stdout: 'pipe', stderr: 'pipe',
+  })
+  const [exitCode, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()])
+  expect(exitCode, stderr).toBe(0)
+  const { ids, calls } = JSON.parse(stdout)
+  expect(ids.sort()).toEqual([
+    ...Array.from({ length: 64 }, (_, i) => 'm:' + (i + 1)),
+    ...Array.from({ length: 127 }, (_, i) => 'r:' + (i + 1)),
+  ].sort())
+  expect(calls.sort()).toEqual(['master1', 'master2', 'release1', 'release2', 'release3'])
+})
+
+test('similar albums favor style and era, exclude reissues and diversify artists', () => {
+  const seed = { id: 'm:1', name: 'Discovery', artists: ['Daft Punk'], genres: ['Electronic', 'House'], releaseYear: 2001 }
+  const candidates = [
+    seed,
+    { ...seed, id: 'r:1', name: 'Discovery (Deluxe Edition)' },
+    { ...seed, id: 'm:2', artists: ['A'], genres: ['Electronic'], popularity: 50000 },
+    { ...seed, id: 'm:3', artists: ['B'], releaseYear: 1980 },
+    { ...seed, id: 'm:4', artists: ['C'], genres: ['Rock'] },
+    { ...seed, id: 'm:5', artists: ['B'], name: 'Closer', releaseYear: 2002 },
+    { ...seed, id: 'm:6', artists: ['D'], genres: ['House'] },
+  ]
+  expect(rankSimilarAlbums(seed, candidates).map(album => album.id)).toEqual(['m:5', 'm:6', 'm:2'])
+})
+
+test('similar albums use the seed genre and style and return navigable master IDs', async () => {
+  const original = globalThis.fetch
+  const { getSimilarAlbums } = await import('./discogs')
+  const calls: URL[] = []
+  globalThis.fetch = async input => {
+    const url = new URL(String(input))
+    if (url.hostname !== 'api.discogs.com') throw new Error('Offline database')
+    calls.push(url)
+    if (url.pathname === '/releases/123') {
+      return Response.json({ id: 123, title: 'Discovery', artists: [{ name: 'Daft Punk' }], genres: ['Electronic'], styles: ['House'] })
+    }
+    return Response.json({ results: [
+      { id: 1, title: 'Daft Punk - Discovery', year: 2001, genre: ['Electronic'], style: ['House'] },
+      { id: 2, title: 'Daft Punk - Homework', year: 1997, genre: ['Electronic'], style: ['House'] },
+    ] })
+  }
+  try {
+    expect((await getSimilarAlbums('r:123')).map(album => album.id)).toEqual(['m:2'])
+    expect(Object.fromEntries(calls[1].searchParams)).toMatchObject({
+      type: 'master', format: 'album', genre: 'Electronic', style: 'House', sort: 'have', sort_order: 'desc',
+    })
   } finally {
     globalThis.fetch = original
   }

@@ -67,9 +67,6 @@ export const env = new Proxy({} as Record<string, unknown>, {
       case 'SEARCH_CACHE_TTL_MS': return parseDiscogsCacheTtl(get('SEARCH_CACHE_TTL_MS'))
       case 'SEARCH_RETRY_COOLDOWN_MS': return parsePositiveInteger(get('SEARCH_RETRY_COOLDOWN_MS'), 1000 * 60 * 10)
       case 'FEATURED_DETAIL_HYDRATION_LIMIT': return parsePositiveInteger(get('FEATURED_DETAIL_HYDRATION_LIMIT'), 12)
-      case 'SEARCH_MAX_PAGES': return parsePositiveInteger(get('SEARCH_MAX_PAGES'), 4)
-      case 'SEARCH_QUERY_PAGES': return parsePositiveInteger(get('SEARCH_QUERY_PAGES'), 3)
-      case 'SEARCH_MIN_RESULTS_BEFORE_PAGING': return parsePositiveInteger(get('SEARCH_MIN_RESULTS_BEFORE_PAGING'), 60)
       case 'DISCOGS_MIN_REQUEST_INTERVAL_MS': return parsePositiveInteger(get('DISCOGS_MIN_REQUEST_INTERVAL_MS'), 1100)
       case 'DISCOGS_MAX_RETRIES': return parsePositiveInteger(get('DISCOGS_MAX_RETRIES'), 4)
       case 'DISCOGS_REQUEST_TIMEOUT_MS': return parsePositiveInteger(get('DISCOGS_REQUEST_TIMEOUT_MS'), 10000)
@@ -101,9 +98,6 @@ export const env = new Proxy({} as Record<string, unknown>, {
   SEARCH_CACHE_TTL_MS: number
   SEARCH_RETRY_COOLDOWN_MS: number
   FEATURED_DETAIL_HYDRATION_LIMIT: number
-  SEARCH_MAX_PAGES: number
-  SEARCH_QUERY_PAGES: number
-  SEARCH_MIN_RESULTS_BEFORE_PAGING: number
   DISCOGS_MIN_REQUEST_INTERVAL_MS: number
   DISCOGS_MAX_RETRIES: number
   DISCOGS_REQUEST_TIMEOUT_MS: number

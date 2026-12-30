@@ -678,6 +678,9 @@ test.describe('Critical user flows', () => {
     await page.locator('article').filter({ hasText: 'Discovery' }).first().click()
     await expect(page).toHaveURL(/\/album\//)
     await expect(page.getByRole('heading', { name: 'Discovery' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Similar albums' })).toBeVisible()
+    await page.getByRole('link', { name: 'Open Random Access Memories' }).click()
+    await expect(page.getByRole('heading', { name: 'Random Access Memories' })).toBeVisible()
   })
 
   test('search load more requests the next API offset', async ({ page }) => {

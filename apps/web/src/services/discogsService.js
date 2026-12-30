@@ -3,7 +3,7 @@ import { z } from 'zod/mini'
 
 const CACHE_WINDOW = 1000 * 60 * 60 // 1 hour
 const FEATURED_CACHE_WINDOW = 1000 * 60 * 5 // 5 minutes
-const SEARCH_CACHE_VERSION = 'v5'
+const SEARCH_CACHE_VERSION = 'v6'
 
 const recentPopularCache = { timestamp: 0, data: [] }
 const homeSectionsCache = {
@@ -234,6 +234,12 @@ export const searchReleases = async (query, options = {}) => {
 
   if (data.length) storage.set(cacheKey, { data, correctedQuery, hasMore, nextOffset, total, timestamp: Date.now() })
   return { data, correctedQuery, hasMore, nextOffset, total }
+}
+
+export const getSimilarAlbums = async (id, signal) => {
+  const response = await validatedRequest({ url: `/api/releases/${encodeURIComponent(id)}/similar`, signal })
+  z.parse(AlbumArraySchema, response.data)
+  return response.data
 }
 
 export const getReleaseDetails = async (releaseId) => {

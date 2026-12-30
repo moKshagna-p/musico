@@ -365,6 +365,11 @@ export const installApiMocks = async (page: Page, { admin = false } = {}) => {
       })
     }
 
+    if (pathname.endsWith('/similar') && method === 'GET') {
+      const id = decodeURIComponent(pathname.split('/').at(-2) ?? '')
+      return json(route, { data: albumCatalog.filter(album => album.id !== id).slice(0, 1).map(toSummary) })
+    }
+
     if (pathname.startsWith('/api/releases/') && method === 'GET') {
       const releaseId = pathname.split('/').pop() ?? ''
       const album = albumCatalog.find((entry) => entry.id === releaseId)
