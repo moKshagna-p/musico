@@ -51,7 +51,7 @@ export default function AlbumScreen() {
   const similar = useQuery({
     queryKey: ['similar-albums', id],
     queryFn: () => getSimilarAlbums(id),
-    enabled: Boolean(album && !loadingTracks),
+    enabled: Boolean(id),
     staleTime: 5 * 60 * 1000,
     retry: false,
   })
@@ -73,6 +73,13 @@ export default function AlbumScreen() {
     })
   }, [navigation, morph, album?.cover, height])
 
+  const similarSection = similar.isPending || similar.data?.length ? (
+    <View accessibilityState={{ busy: similar.isPending }}>
+      <SectionHeading title="Similar albums" />
+      <AlbumGrid albums={similar.data ?? []} loading={similar.isPending} inset={false} />
+    </View>
+  ) : null
+
   if (release.isLoading) {
     return (
       <Screen bleed>
@@ -81,6 +88,7 @@ export default function AlbumScreen() {
           <Skeleton style={{ marginTop: 32, height: 14, width: 120 }} />
           <Skeleton style={{ marginTop: 16, height: 46, width: '85%', borderRadius: 12 }} />
         </View>
+        <View style={{ marginTop: 64, paddingHorizontal: GUTTER }}>{similarSection}</View>
       </Screen>
     )
   }
@@ -172,12 +180,7 @@ export default function AlbumScreen() {
 
         <ListsPanel album={album} signedIn={signedIn} />
         <View style={{ marginTop: 16 }}><Reviews album={album} signedIn={signedIn} /></View>
-        {similar.data?.length ? (
-          <View>
-            <SectionHeading title="Similar albums" />
-            <AlbumGrid albums={similar.data} inset={false} />
-          </View>
-        ) : null}
+        {similarSection}
       </View> : null}
     </Screen>
   )

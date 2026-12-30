@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 
 // A separate process keeps the Neon adapter and authentication stubs out of other API tests.
-test.skipIf(!process.env.TEST_DATABASE_URL)('media reservations, review saves, cleanup, chart rollover and the shared cache work against real PostgreSQL', async () => {
+test.skipIf(!process.env.TEST_DATABASE_URL)('media reservations, review saves, cleanup, chart rollover, recommendations and the shared cache work against real PostgreSQL', async () => {
   const script = String.raw`
     import assert from 'node:assert/strict'
     import { readdir } from 'node:fs/promises'
@@ -287,6 +287,25 @@ test.skipIf(!process.env.TEST_DATABASE_URL)('media reservations, review saves, c
       const resumeOld = gate()
       const charts = await import('./src/services/charts.ts')
       const discogs = await import('./src/services/discogs.ts')
+      // With no catalog tags or artist to query, only qualifying community matches can surface.
+      for (const fan of ['fan1', 'fan2', 'fan3']) {
+        await pool.unsafe('insert into "user" (id, name, email, "createdAt", "updatedAt") values ($1, $1, $1, now(), now())', [fan])
+        for (const id of ['m:1', 'm:2', 'm:3', 'm:4']) {
+          const rating = id === 'm:3' && fan === 'fan3' ? 3.5 : 4
+          await pool.unsafe('insert into user_rating (id, "userId", "albumId", rating, "createdAt", "updatedAt") values ($1,$2,$3,$4,now(),now())',
+            [fan + id, fan, id, rating])
+        }
+      }
+      for (const id of ['m:1', 'm:2', 'm:3', 'm:4']) {
+        const album = { id, name: id, artists: [id === 'm:1' ? 'Unknown Artist' : 'Artist ' + id], genres: [], releaseYear: 2001 }
+        await pool.unsafe('insert into release_cache ("releaseId", payload, "expiresAt", "refreshedAt", "createdAt", "updatedAt") values ($1,$2::text::jsonb,now() + $3::interval,now(),now(),now())',
+          [id, JSON.stringify(album), id === 'm:4' ? '-1 hour' : '1 hour'])
+      }
+      const picks = await discogs.getSimilarAlbums('m:1')
+      assert.deepEqual(picks.map(album => album.id), ['m:2'])
+      assert.ok(!JSON.stringify(picks).includes('fan1'))
+      await pool.unsafe('delete from user_rating where "userId" = $1', ['fan1'])
+      assert.deepEqual(await discogs.getSimilarAlbums('m:1'), [])
       mock.module('./src/services/charts.ts', () => ({
         ...charts,
         fetchBillboard200Albums: async () => titles.map((name, i) => ({ name, artist: 'Artist', rank: i + 1 })),

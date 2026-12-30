@@ -1,13 +1,13 @@
 import { createHash } from 'node:crypto'
 
-import { desc, eq, inArray, or } from 'drizzle-orm'
+import { desc, eq, inArray, or, sql } from 'drizzle-orm'
 import { LRUCache } from 'lru-cache'
 
 import type { ReleaseDetails, ReleaseSummary } from '../core/types'
 
 import { db } from '../core/db'
 import { env } from '../core/env'
-import { releaseCache as releaseCacheTable, searchCache as searchCacheTable, storedTrendingAlbum } from '../core/schema'
+import { releaseCache as releaseCacheTable, searchCache as searchCacheTable, storedTrendingAlbum, userRating } from '../core/schema'
 
 const DISCOGS_BASE = 'https://api.discogs.com'
 const sanitizeDiscogsCredential = (value?: string) => {
@@ -1152,27 +1152,79 @@ const broadGenres = new Set([
 const tagWeight = (tag: string) => broadGenres.has(tag) ? 1 : 3
 const candidateCache = new LRUCache<string, ReleaseSummary[]>({ max: 100, ttl: 1000 * 60 * 30 })
 
-export const rankSimilarAlbums = (seed: ReleaseSummary, candidates: ReleaseSummary[]) => {
+// Positive-rating cosine similarity, discounted when only a few people liked both albums.
+// The unique (userId, albumId) index makes each shared rating pair one distinct listener.
+const communityMatches = async (id: string) => {
+  const { rows } = await db.execute(sql`
+    with fans as (
+      select "userId" from ${userRating} where "albumId" = ${id} and rating >= 4
+    ), pairs as (
+      select r."albumId", count(*)::float8 as overlap
+      from fans join ${userRating} r using ("userId")
+      where r.rating >= 4 and r."albumId" <> ${id}
+      group by r."albumId" having count(*) >= 3
+      order by overlap desc, r."albumId" limit 50
+    )
+    select p."albumId", c.payload - 'tracks' as album,
+      p.overlap / sqrt((select count(*) from fans)::float8 *
+        (select count(*) from ${userRating} where "albumId" = p."albumId" and rating >= 4))
+        * p.overlap / (p.overlap + 3) as affinity
+    from pairs p left join ${releaseCacheTable} c on c."releaseId" = p."albumId"
+      and jsonb_typeof(c.payload) = 'object' and c."expiresAt" > now()
+      and c."refreshedAt" > ${new Date(Date.now() - DISCOGS_CACHE_MAX_AGE_MS).toISOString()}::timestamptz
+  `)
+  const scores = new Map<string, number>()
+  const albums: ReleaseSummary[] = []
+  for (const row of rows) {
+    const album = toReleaseDetails(row.album)
+    scores.set(String(row.albumId), Number(row.affinity))
+    if (album && album.id === row.albumId && /^(?:[mr]:)?[0-9]+$/.test(album.id) && !/\b(single|ep)\b/i.test(album.albumType)) {
+      albums.push(toReleaseSummary(album))
+    }
+  }
+  return { scores, albums }
+}
+
+const knownArtist = (name: string) => name && !['unknown artist', 'various', 'various artists'].includes(name)
+
+export const rankSimilarAlbums = (seed: ReleaseSummary, candidates: ReleaseSummary[], scores = new Map<string, number>()) => {
   const tags = new Set(seed.genres.map(normalizeSearchValue).filter(Boolean))
   const artist = normalizeSearchValue(seed.artists[0])
-  const ranked = dedupeReleasedAlbums(candidates)
+  const credits = new Set(seed.artists.map(normalizeSearchValue).filter(knownArtist))
+  const eligible = dedupeReleasedAlbums(dedupeByReleaseId(candidates))
     .filter(album => album.id !== seed.id && !(normalizeSearchValue(album.artists[0]) === artist &&
       cleanAlbumName(album) === cleanAlbumName(seed)))
-    .map(album => {
-      const other = new Set(album.genres.map(normalizeSearchValue).filter(Boolean))
-      let shared = 0
-      let union = 0
-      for (const tag of new Set([...tags, ...other])) {
-        union += tagWeight(tag)
-        if (tags.has(tag) && other.has(tag)) shared += tagWeight(tag)
-      }
-      const sameArtist = artist && artist === normalizeSearchValue(album.artists[0])
-      const distance = seed.releaseYear && album.releaseYear ? Math.abs(seed.releaseYear - album.releaseYear) : Infinity
-      const score = shared / (union || 1) + (sameArtist ? 0.1 : 0) + 0.1 / (1 + distance / 5)
-      return { album, score, related: shared > 0 || sameArtist }
-    })
+
+  // Transfer affinity to other records by the artist without counting the same record twice.
+  const relatedArtists = new Map<string, { id: string; affinity: number }>()
+  for (const album of eligible) {
+    const key = normalizeSearchValue(album.artists[0])
+    const affinity = scores.get(album.id) ?? 0
+    if (knownArtist(key) && affinity > (relatedArtists.get(key)?.affinity ?? 0)) {
+      relatedArtists.set(key, { id: album.id, affinity })
+    }
+  }
+
+  const ranked = eligible.map(album => {
+    const other = new Set(album.genres.map(normalizeSearchValue).filter(Boolean))
+    let shared = 0
+    let union = 0
+    for (const tag of new Set([...tags, ...other])) {
+      union += tagWeight(tag)
+      if (tags.has(tag) && other.has(tag)) shared += tagWeight(tag)
+    }
+    const community = scores.get(album.id) ?? 0
+    const related = relatedArtists.get(normalizeSearchValue(album.artists[0]))
+    const sharedCredit = album.artists.some(name => credits.has(normalizeSearchValue(name)))
+    const affinity = sharedCredit ? 1 : related && related.id !== album.id ? related.affinity : 0
+    const distance = seed.releaseYear && album.releaseYear ? Math.abs(seed.releaseYear - album.releaseYear) : Infinity
+    const novelty = album.popularity > 0 ? 1 / (1 + album.popularity / 1000) : 0
+    const score = 0.40 * shared / (union || 1) + 0.30 * community + 0.15 * affinity +
+      0.10 / (1 + distance / 5) + 0.05 * novelty
+    return { album, score, related: shared > 0 || community > 0 || affinity > 0 }
+  })
     .filter(entry => entry.related)
-    .sort((a, b) => b.score - a.score || b.album.popularity - a.album.popularity)
+    .sort((a, b) => b.score - a.score || b.album.popularity - a.album.popularity || a.album.id.localeCompare(b.album.id))
 
   const seen = new Set<string>()
   return ranked.filter(({ album }) => {
@@ -1183,29 +1235,49 @@ export const rankSimilarAlbums = (seed: ReleaseSummary, candidates: ReleaseSumma
   }).slice(0, 6).map(entry => entry.album)
 }
 
+const catalogCandidates = async (filter: { genre?: string; style?: string; artist?: string }) => {
+  const key = JSON.stringify(filter)
+  const cached = candidateCache.get(key)
+  if (cached) return cached
+  const response = await requestDiscogs('/database/search', {
+    ...filter, type: 'master', format: 'album', per_page: SEARCH_RESULTS_PER_PAGE,
+    sort: 'have', sort_order: 'desc',
+  })
+  const candidates = mapDiscogsCatalogResults(response.results)
+  if (candidates.length) candidateCache.set(key, candidates)
+  return candidates
+}
+
 export const getSimilarAlbums = async (id: string) => {
   const seed = await getReleaseDetails(id)
-  const style = seed.genres.find(tag => !broadGenres.has(normalizeSearchValue(tag)))
+  const styles = seed.genres.filter(tag => !broadGenres.has(normalizeSearchValue(tag)))
   const genre = seed.genres.find(tag => broadGenres.has(normalizeSearchValue(tag)))
-  const filters = []
-  if (style) filters.push({ genre, style })
-  if (genre) filters.push({ genre })
-  if (!filters.length && seed.artists[0] && seed.artists[0] !== 'Unknown Artist') filters.push({ artist: seed.artists[0] })
-  for (const filter of filters) {
-    const key = JSON.stringify(filter)
-    let candidates = candidateCache.get(key)
-    if (!candidates) {
-      const response = await requestDiscogs('/database/search', {
-        ...filter, type: 'master', format: 'album', per_page: SEARCH_RESULTS_PER_PAGE,
-        sort: 'have', sort_order: 'desc',
-      })
-      candidates = mapDiscogsCatalogResults(response.results)
-      if (candidates.length) candidateCache.set(key, candidates)
-    }
-    const similar = rankSimilarAlbums(seed, candidates)
-    if (similar.length) return similar
+  const filters = styles.slice(0, 2).map(style => ({ genre, style }))
+  const sources = filters.map(catalogCandidates)
+  if (genre && sources.length < 2) sources.push(catalogCandidates({ genre }))
+  if (!sources.length && knownArtist(normalizeSearchValue(seed.artists[0]))) {
+    sources.push(catalogCandidates({ artist: seed.artists[0] }))
   }
-  return []
+  const [community, catalog] = await Promise.all([
+    communityMatches(id).catch(error => {
+      console.warn('[similar albums] rating lookup failed', error instanceof Error ? error.message : String(error))
+      return { scores: new Map<string, number>(), albums: [] }
+    }),
+    Promise.allSettled(sources),
+  ])
+  const candidates = catalog.flatMap(result => {
+    if (result.status === 'fulfilled') return result.value
+    const error = result.reason
+    console.warn('[similar albums] catalog search failed', error instanceof Error ? error.message : String(error))
+    return []
+  })
+  let similar = rankSimilarAlbums(seed, [...candidates, ...community.albums], community.scores)
+  if (!similar.length && genre && filters.length === 2) {
+    similar = rankSimilarAlbums(seed, await catalogCandidates({ genre }), community.scores)
+  }
+  const failed = catalog.find(result => result.status === 'rejected')
+  if (failed && !similar.length) throw failed.reason
+  return similar
 }
 
 export const getReleaseDetails = async (releaseId: string): Promise<ReleaseDetails> => {

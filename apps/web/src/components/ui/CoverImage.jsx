@@ -32,12 +32,7 @@ const CoverImage = ({
 
   return (
     <div className="relative overflow-hidden">
-      {/* Lightweight placeholder (no extra network cost); crossfades with the image */}
-      <div
-        aria-hidden="true"
-        className={`${className} pointer-events-none absolute inset-0 ${fallbackClassName} transition-opacity duration-300 ${isLoaded ? 'opacity-0' : 'animate-pulse opacity-100'}`.trim()}
-      />
-
+      {!isLoaded && <div aria-hidden="true" className="skeleton pointer-events-none absolute inset-0" />}
       <img
         src={src}
         alt={alt}

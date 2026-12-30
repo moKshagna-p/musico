@@ -15,6 +15,7 @@ import Animated, {
 } from 'react-native-reanimated'
 import Svg, { Circle, Defs, LinearGradient, Path, RadialGradient, Stop } from 'react-native-svg'
 
+import { Skeleton } from './kit'
 import { hidden, registerSource } from './morph'
 import { colors, easeOut } from './theme'
 
@@ -96,6 +97,7 @@ type SleeveProps = {
 }
 
 export const VinylSleeve = ({ size, cover, label, out = false, spin = false, pull, morphKey, sleeveRef, onSleeveReady, style }: SleeveProps) => {
+  const [settledCover, setSettledCover] = useState<string>()
   const disc = size * 0.92
   const ownRef = useRef<ComponentRef<typeof View>>(null)
   const ref = sleeveRef ?? ownRef
@@ -146,7 +148,19 @@ export const VinylSleeve = ({ size, cover, label, out = false, spin = false, pul
       {/* iOS drops shadows on views that clip, so the shadow and the clip live on separate views. */}
       <Animated.View ref={ref} collapsable={false} onLayout={cover ? undefined : onSleeveReady} style={[styles.sleeve, sleeveStyle]}>
         <View style={styles.sleeveClip}>
-          {cover ? <Image source={cover} style={StyleSheet.absoluteFill} contentFit="cover" transition={morphKey ? 0 : 300} recyclingKey={cover} onLoad={onSleeveReady} /> : null}
+          {cover && settledCover !== cover ? <Skeleton style={styles.sleeveClip} /> : null}
+          {cover ? (
+            <Image
+              source={cover}
+              style={StyleSheet.absoluteFill}
+              contentFit="cover"
+              transition={morphKey ? 0 : 300}
+              recyclingKey={cover}
+              onLoad={onSleeveReady}
+              onDisplay={() => setSettledCover(cover)}
+              onError={() => setSettledCover(cover)}
+            />
+          ) : null}
           <View style={styles.sleeveRing} />
         </View>
       </Animated.View>

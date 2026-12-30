@@ -384,6 +384,9 @@ test('similar albums use the seed genre and style and return navigable master ID
   const original = globalThis.fetch
   const { getSimilarAlbums } = await import('./discogs')
   const calls: URL[] = []
+  const warn = console.warn
+  const warnings: string[] = []
+  console.warn = (...args) => warnings.push(args.join(' '))
   globalThis.fetch = async input => {
     const url = new URL(String(input))
     if (url.hostname !== 'api.discogs.com') throw new Error('Offline database')
@@ -391,6 +394,7 @@ test('similar albums use the seed genre and style and return navigable master ID
     if (url.pathname === '/releases/123') {
       return Response.json({ id: 123, title: 'Discovery', artists: [{ name: 'Daft Punk' }], genres: ['Electronic'], styles: ['House'] })
     }
+    if (!url.searchParams.has('style')) return new Response(null, { status: 400 })
     return Response.json({ results: [
       { id: 1, title: 'Daft Punk - Discovery', year: 2001, genre: ['Electronic'], style: ['House'] },
       { id: 2, title: 'Daft Punk - Homework', year: 1997, genre: ['Electronic'], style: ['House'] },
@@ -398,10 +402,26 @@ test('similar albums use the seed genre and style and return navigable master ID
   }
   try {
     expect((await getSimilarAlbums('r:123')).map(album => album.id)).toEqual(['m:2'])
+    expect(warnings.some(message => message.includes('catalog search failed') && message.includes('400'))).toBe(true)
     expect(Object.fromEntries(calls[1].searchParams)).toMatchObject({
       type: 'master', format: 'album', genre: 'Electronic', style: 'House', sort: 'have', sort_order: 'desc',
     })
   } finally {
+    console.warn = warn
     globalThis.fetch = original
   }
+})
+
+test('hybrid ranking rewards shared listeners, credits and discovery without promoting unrelated records', () => {
+  const seed = { id: 'm:1', name: 'Seed', artists: ['A', 'Guest'], genres: ['Rock'], releaseYear: 2020 }
+  const popular = { ...seed, id: 'm:2', artists: ['B'], popularity: 50000 }
+  const rare = { ...seed, id: 'm:3', artists: ['C'], popularity: 100 }
+  const guest = { ...popular, id: 'm:4', artists: ['Guest'] }
+  const other = { ...rare, id: 'm:5', artists: ['D'], genres: ['Jazz'] }
+  const albums = [popular, rare, guest, other]
+  expect(rankSimilarAlbums(seed, albums).map(album => album.id)).toEqual(['m:4', 'm:3', 'm:2'])
+  const scores = new Map([['m:2', 0.8], ['m:5', 0.5]])
+  expect(rankSimilarAlbums(seed, albums, scores).map(album => album.id)).toEqual(['m:2', 'm:4', 'm:3', 'm:5'])
+  const related = { ...other, id: 'm:6', name: 'Related', genres: ['Rock'] }
+  expect(rankSimilarAlbums(seed, [rare, related, other], scores).map(album => album.id)).toEqual(['m:6', 'm:3'])
 })

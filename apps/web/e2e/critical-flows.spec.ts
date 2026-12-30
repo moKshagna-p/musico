@@ -562,7 +562,9 @@ test.describe('Critical user flows', () => {
   test('album cards open details instantly while the tracklist loads', async ({ page }) => {
     let releaseTracks: () => void = () => {}
     const tracksHeld = new Promise<void>((resolve) => { releaseTracks = resolve })
+    let requestedSimilar = false
     await page.route('**/api/releases/**', async (route) => {
+      if (route.request().url().endsWith('/similar')) requestedSimilar = true
       await tracksHeld
       await route.fallback()
     })
@@ -574,8 +576,38 @@ test.describe('Critical user flows', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'Discovery' })).toBeVisible()
     await expect(page.getByTestId('track-number')).toHaveCount(0)
 
+    await expect(page.getByRole('heading', { name: 'Similar albums' })).toBeVisible()
+    await expect.poll(() => requestedSimilar).toBe(true)
     releaseTracks()
     await expect(page.getByTestId('track-number').first()).toBeVisible()
+  })
+
+  test('similar albums show placeholders, then metadata, then artwork', async ({ page }) => {
+    let releaseAlbums!: () => void
+    let releaseCover!: () => void
+    const albumsHeld = new Promise<void>(resolve => { releaseAlbums = resolve })
+    const coverHeld = new Promise<void>(resolve => { releaseCover = resolve })
+    await page.route('**/api/releases/*/similar', async route => {
+      await albumsHeld
+      await route.fallback()
+    })
+    await page.route(albumCatalog[1].cover, async route => {
+      await coverHeld
+      await route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><rect width="12" height="12"/></svg>' })
+    })
+
+    await page.goto('/album/m:1001')
+    const section = page.locator('section').filter({ has: page.getByRole('heading', { name: 'Similar albums' }) })
+    await expect(section.locator('.aspect-square .skeleton')).toHaveCount(6)
+    releaseAlbums()
+    const card = section.getByRole('link', { name: 'Open Random Access Memories' })
+    await card.scrollIntoViewIfNeeded()
+    await expect(card.getByText('Daft Punk')).toBeVisible()
+    await expect(card.getByText(/2013/)).toBeVisible()
+    await expect(card.locator('[data-sleeve] .skeleton')).toBeVisible()
+    releaseCover()
+    await expect(card.locator('[data-sleeve] .skeleton')).toHaveCount(0)
+    await expect(card.getByRole('img', { name: 'Random Access Memories' })).toHaveCSS('opacity', '1')
   })
 
   test('list cards open the list instantly and load the remaining albums', async ({ page }) => {
@@ -881,6 +913,26 @@ test.describe('Critical user flows', () => {
     await page.getByPlaceholder('New list').fill('Roadtrip')
     await page.getByRole('button', { name: /create list/i }).click()
     await expect(page.getByText(/created roadtrip and added this album|created roadtrip\./i)).toBeVisible()
+  })
+
+  test('an empty reviews list never flashes placeholder reviews', async ({ page }) => {
+    await signIn(page)
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    await page.route('**/api/albums/*/reviews*', async route => {
+      await pending
+      await route.fulfill({ json: { data: [] } })
+    })
+    const requested = page.waitForRequest('**/api/albums/*/reviews*')
+    await page.goto('/album/m:1002')
+    await requested
+    const reviews = page.getByRole('region', { name: 'Reviews' })
+    await expect(reviews.getByRole('status').filter({ hasText: 'Loading reviews' })).toBeVisible()
+    await expect(reviews.locator('.skeleton')).toHaveCount(0)
+    await expect(reviews.getByText(/no reviews yet/i)).toHaveCount(0)
+    finish()
+    await expect(reviews.getByText(/no reviews yet/i)).toBeVisible()
+    await expect(reviews.getByText(/loading reviews/i)).toHaveCount(0)
   })
 
   test('review flow posts a review and shows it in list', async ({ page }) => {
