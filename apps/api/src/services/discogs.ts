@@ -30,6 +30,7 @@ const FEATURED_DETAIL_HYDRATION_LIMIT = env.FEATURED_DETAIL_HYDRATION_LIMIT
 const SEARCH_CACHE_VERSION = 'v11'
 const SEARCH_RESULTS_PER_PAGE = 50
 const SMART_SEARCH_RESULT_LIMIT = 12
+const SMART_SEARCH_CLOSE_MATCH_THRESHOLD = 0.56
 const MAX_SEARCH_PAGE_SIZE = 60
 const DISCOGS_MIN_REQUEST_INTERVAL_MS = env.DISCOGS_MIN_REQUEST_INTERVAL_MS
 const DISCOGS_MAX_RETRIES = env.DISCOGS_MAX_RETRIES
@@ -1102,6 +1103,16 @@ const pageSearchBatch = async (query: string, first: SearchBatch, limit: number,
   return { data, total, hasMore: next < total, nextOffset: next < total ? next : null }
 }
 
+// Editions follow ranked albums, so a close match can occur anywhere in the batch.
+const searchMatchScore = (batch: SearchBatch, query: string) => {
+  let best = 0
+  for (const release of batch.data) {
+    best = Math.max(best, scoreReleaseAgainstQuery(release, query).intentScore)
+    if (best >= SMART_SEARCH_CLOSE_MATCH_THRESHOLD) break
+  }
+  return best
+}
+
 export const searchReleases = async (query: string, options: SearchOptions = {}): Promise<SearchResult> => {
   const trimmed = query?.trim()
   if (!trimmed) return { data: [] }
@@ -1111,13 +1122,19 @@ export const searchReleases = async (query: string, options: SearchOptions = {})
 
   try {
     const results = await loadSearchBatch(trimmed)
-    if (!results.data.length) {
-      const corrected = await fetchFuzzySuggestions(trimmed)
-      if (corrected && normalizeSearchValue(corrected) !== normalizeSearchValue(trimmed)) {
-        const correctedResults = await loadSearchBatch(corrected)
-        if (correctedResults.data.length) {
-          return { ...await pageSearchBatch(corrected, correctedResults, limit, offset), correctedQuery: corrected }
+    const score = searchMatchScore(results, trimmed)
+    if (score < SMART_SEARCH_CLOSE_MATCH_THRESHOLD) {
+      try {
+        const corrected = await fetchFuzzySuggestions(trimmed)
+        if (corrected && normalizeSearchValue(corrected) !== normalizeSearchValue(trimmed)) {
+          const correctedResults = await loadSearchBatch(corrected)
+          if (searchMatchScore(correctedResults, corrected) > score) {
+            return { ...await pageSearchBatch(corrected, correctedResults, limit, offset), correctedQuery: corrected }
+          }
         }
+      } catch (error) {
+        if (!results.data.length) throw error
+        console.warn('[search] suggestions unavailable', error instanceof Error ? error.message : String(error))
       }
     }
     return await pageSearchBatch(trimmed, results, limit, offset)

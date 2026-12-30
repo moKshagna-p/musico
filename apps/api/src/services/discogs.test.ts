@@ -252,6 +252,12 @@ test('search refreshes an expired artist catalog, keeps stale data on outages an
       requests++
       const url = new URL(String(input))
       if (scenario === 'offline') return new Response('', { status: 400 })
+      if (scenario === 'weak' || scenario === 'failed-correction') {
+        if (url.searchParams.get('type') === 'artist' && scenario === 'failed-correction') return new Response('', { status: 400 })
+        if (url.searchParams.get('q') === 'Nitorus' && url.searchParams.get('type') === 'release') {
+          return Response.json({ results: [{ id: 3, master_id: 4, title: 'ABC - XYZ' }] })
+        }
+      }
       if (scenario === 'empty' || url.searchParams.get('q')?.toLowerCase().includes('nitorus')) return Response.json({ results: [] })
       return Response.json({ results: [{ id: 2, title: 'Don Toliver - Nitrous', year: new Date().getFullYear(), format: ['File', 'Album'] }] })
     }
@@ -266,6 +272,11 @@ test('search refreshes an expired artist catalog, keeps stale data on outages an
       const result = await searchReleases(q)
       outcomes.push([result.data[0]?.name, result.correctedQuery])
     }
+    for (const mode of ['weak', 'failed-correction']) {
+      scenario = mode
+      const result = await searchReleases('Nitorus')
+      outcomes.push([result.data[0]?.name, result.correctedQuery])
+    }
     console.log(JSON.stringify(outcomes))
   `
   const child = Bun.spawn([process.execPath, '--eval', script], {
@@ -276,6 +287,7 @@ test('search refreshes an expired artist catalog, keeps stale data on outages an
   expect(JSON.parse(stdout)).toEqual([
     ['Octane', 0, 0], ['Octane', 1, 0], ['Octane', 3, 0], ['Nitrous', 5, 1],
     ['Nitrous', 'Don Toliver Nitrous'], ['Nitrous', 'Don Toliver Nitrous'], [null, null],
+    ['Nitrous', 'Don Toliver Nitrous'], ['XYZ', null],
   ])
 })
 
