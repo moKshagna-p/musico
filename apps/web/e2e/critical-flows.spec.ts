@@ -562,7 +562,9 @@ test.describe('Critical user flows', () => {
   test('album cards open details instantly while the tracklist loads', async ({ page }) => {
     let releaseTracks: () => void = () => {}
     const tracksHeld = new Promise<void>((resolve) => { releaseTracks = resolve })
+    let requestedSimilar = false
     await page.route('**/api/releases/**', async (route) => {
+      if (route.request().url().endsWith('/similar')) requestedSimilar = true
       await tracksHeld
       await route.fallback()
     })
@@ -575,6 +577,7 @@ test.describe('Critical user flows', () => {
     await expect(page.getByTestId('track-number')).toHaveCount(0)
 
     await expect(page.getByRole('heading', { name: 'Similar albums' })).toBeVisible()
+    await expect.poll(() => requestedSimilar).toBe(true)
     releaseTracks()
     await expect(page.getByTestId('track-number').first()).toBeVisible()
   })

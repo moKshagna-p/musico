@@ -1265,7 +1265,12 @@ export const getSimilarAlbums = async (id: string) => {
     }),
     Promise.allSettled(sources),
   ])
-  const candidates = catalog.flatMap(result => result.status === 'fulfilled' ? result.value : [])
+  const candidates = catalog.flatMap(result => {
+    if (result.status === 'fulfilled') return result.value
+    const error = result.reason
+    console.warn('[similar albums] catalog search failed', error instanceof Error ? error.message : String(error))
+    return []
+  })
   let similar = rankSimilarAlbums(seed, [...candidates, ...community.albums], community.scores)
   if (!similar.length && genre && filters.length === 2) {
     similar = rankSimilarAlbums(seed, await catalogCandidates({ genre }), community.scores)
